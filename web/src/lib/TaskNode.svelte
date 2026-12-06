@@ -1,0 +1,190 @@
+<script lang="ts">
+	// 递归任务行：层数不限；顶层打勾 = 整块进糖果罐（带撤销），子项打勾只勾自己
+	import { goto } from '$app/navigation';
+	import TaskNode from './TaskNode.svelte';
+	import Draft from './Draft.svelte';
+	import { sortHandle } from './task-sort.ts';
+	import { store } from './store.svelte.ts';
+	import { toast } from './toast.svelte.ts';
+	import { kidsHidden, setKidsHidden, ui } from './ui.svelte.ts';
+
+	let { id, depth = 0, sortable = false, completed }: {
+		id: string;
+		depth?: number;
+		sortable?: boolean;
+		completed?: ReadonlySet<string>;
+	} = $props();
+
+	const t = $derived(store.tasks[id]);
+	const kids = $derived(store.children(id).filter((k) => !completed || completed.has(k.id)));
+	const isTop = $derived(t?.parent_id == null);
+	const done = $derived(t?.status === 'done');
+	const allKidsDone = $derived(kids.length > 0 && kids.every((k) => k.status === 'done' || k.status === 'cancelled'));
+	let completedHidden = $state(true);
+	const hidden = $derived(kids.length > 0 && (completed ? completedHidden : kidsHidden(id)));
+
+	function fold() {
+		if (completed) completedHidden = !hidden;
+		else setKidsHidden(id, !hidden);
+	}
+
+	function addChild(first: boolean) {
+		setKidsHidden(id, false);
+		ui.draft = { parent: id, after: first ? null : undefined, text: '' };
+	}
+
+	function focusRow(rid: string) {
+		setTimeout(() => document.querySelector<HTMLInputElement>(`input[data-tid="${rid}"]`)?.focus(), 0);
+	}
+
+	function check() {
+		if (isTop && !done) toast.show('已放进糖果罐 🍬', store.complete(id));
+		else store.toggle(id);
+	}
+
+	function onkey(e: KeyboardEvent) {
+		if (e.isComposing) return;
+		const el = e.currentTarget as HTMLInputElement;
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			if (el.value.trim() && el.value !== t.title) store.edit(id, { title: el.value.trim() });
+			if (isTop) addChild(true);
+			else ui.draft = { parent: t.parent_id, after: id, text: '' };
+		} else if (e.key === 'Tab') {
+			e.preventDefault();
+			e.shiftKey ? store.outdent(id) : store.indent(id);
+			focusRow(id);
+		} else if (e.key === 'Backspace' && el.value === '') {
+			e.preventDefault();
+			toast.show('已删除', store.remove(id));
+		}
+	}
+
+	function commit(e: Event) {
+		const v = (e.currentTarget as HTMLInputElement).value.trim();
+		if (v && v !== t.title) store.edit(id, { title: v });
+	}
+</script>
+
+{#if t && !t.deleted_at}
+<div class="task" class:top-level={depth === 0} data-sort-id={completed ? undefined : id} style="--d:{depth}">
+	<div class="row" class:capsule={depth === 0} data-id={completed ? undefined : id} data-tier={isTop ? t.tier : null} class:done>
+		<!-- 折叠槽位常驻：没有子项时也占位，保证所有标题左对齐 -->
+		{#if kids.length}
+			<button class="fold-btn" data-testid="fold" aria-label={hidden ? '展开子项' : '收起子项'} aria-expanded={!hidden} onclick={fold}>
+				<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" class:down={!hidden}><path d="m9 6 6 6-6 6" /></svg>
+			</button>
+		{:else}
+			<span class="fold-slot"></span>
+		{/if}
+		{#snippet ring()}
+			<span class="ring">{#if done}<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>{/if}</span>
+		{/snippet}
+		{#if completed}
+			<span class="chk on" role="img" aria-label="已完成">{@render ring()}</span>
+		{:else}
+			<button class="chk" class:on={done} data-testid="check" onclick={check} aria-label={done ? '取消完成' : '完成'}>
+				{@render ring()}
+			</button>
+		{/if}
+		{#if t.flag === 'important'}<span class="flag">!</span>{:else if t.flag === 'star'}<span class="flag">★</span>{/if}
+		<div class="title-field">
+			{#if completed}
+				<span class="completed-title">{t.title}</span>
+			{:else}
+				<input data-tid={id} data-testid="title" value={t.title} onkeydown={onkey} onchange={commit} />
+			{/if}
+		</div>
+		{#if isTop && t.tier}<span class="tier">T{t.tier}</span>{/if}
+		{#if hidden}<span class="count" title="{kids.length} 个子项已收起">{kids.length}</span>{/if}
+		{#if !completed}
+			<button class="icon-btn add" data-testid="add-sub" onclick={() => addChild(false)} aria-label="添加子任务">
+				<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+			</button>
+			<button class="grip" use:sortHandle disabled={!sortable} aria-label="排序 {t.title}" title="拖拽排序" aria-keyshortcuts="ArrowUp ArrowDown">
+				<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3" r="1.25"/><circle cx="10.5" cy="3" r="1.25"/><circle cx="5.5" cy="8" r="1.25"/><circle cx="10.5" cy="8" r="1.25"/><circle cx="5.5" cy="13" r="1.25"/><circle cx="10.5" cy="13" r="1.25"/></svg>
+			</button>
+		{/if}
+		<button class="icon-btn open" class:always={!!completed} data-testid="open-detail" onclick={() => goto('/task/' + id)} aria-label="查看详情">
+			<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+		</button>
+	</div>
+
+	{#if !completed && ui.draft?.parent === id && ui.draft.after === null}
+		<Draft depth={depth + 1} />
+	{/if}
+
+	{#if !completed && isTop && !done && allKidsDone && !hidden && ui.draft?.parent !== id}
+		<div class="hint" data-hint-for={id} style="margin-left:calc(var(--indent) * {depth} + var(--lead))">子项都完成了 · <button onclick={check}>整体打勾？</button></div>
+	{/if}
+
+	{#if !hidden && kids.length}
+		<div>
+			{#each kids as k (k.id)}
+				<TaskNode id={k.id} depth={depth + 1} sortable={kids.length > 1} {completed} />
+			{/each}
+		</div>
+	{/if}
+
+	<!-- 草稿：追加为本任务的子项 / 插在本任务整块之后成为同级 -->
+	{#if !completed && ui.draft?.parent === id && ui.draft.after === undefined}
+		<Draft depth={depth + 1} />
+	{/if}
+	{#if !completed && ui.draft?.after === id}
+		<Draft {depth} />
+	{/if}
+</div>
+{/if}
+
+<style>
+	.row { display: flex; align-items: center; gap: var(--task-gap); min-height: 48px; padding-left: calc(var(--task-inset) + var(--indent) * var(--d)); }
+	.task { position: relative; transition: opacity .15s ease-out; }
+	.task.top-level { padding-block: 3px; }
+	.capsule { border-radius: 999px; background: var(--tier-fill, var(--soft)); padding-right: var(--task-inset); }
+	.capsule input, .capsule .completed-title { font-weight: 500; }
+	.capsule:has(input:focus-visible) { outline: 2px solid var(--tier-accent, var(--line)); outline-offset: -2px; }
+	.task:global([data-dragging]) { opacity: .4; }
+	.task:global([data-drop])::after { content: ''; position: absolute; z-index: 1; inset-inline: min(calc(var(--indent) * var(--d) + var(--lead)), 80%) 0; height: 3px; border-radius: 2px; background: var(--pink-ink); pointer-events: none; }
+	.task:global([data-drop='before'])::after { top: -1px; }
+	.task:global([data-drop='after'])::after { bottom: -1px; }
+	.chk { width: var(--task-check); height: 44px; min-width: 0; display: grid; place-items: center; flex: none; padding: 0; }
+	.fold-btn, .fold-slot { width: var(--task-fold); height: 44px; flex: none; display: grid; place-items: center; padding: 0; margin: 0; }
+	.fold-btn { color: var(--muted); }
+	.fold-btn:hover, .fold-btn:focus-visible { color: var(--tier-ink, var(--ink)); }
+	.fold-btn svg { transition: transform .18s; }
+	.fold-btn svg.down { transform: rotate(90deg); }
+	.count { font-size: 11px; color: var(--muted); background: var(--soft); border-radius: 999px; padding: 2px 7px; flex: none; font-variant-numeric: tabular-nums; }
+	@media (max-width: 899px) {
+		.row { min-height: 44px; }
+		.add { display: none; }
+	}
+	.ring { width: var(--task-ring); height: var(--task-ring); border-radius: 50%; border: 2px solid #c9cdd2; display: grid; place-items: center; color: var(--ink); transition: background-color .2s, border-color .2s, transform .15s; }
+	.chk:active .ring { transform: scale(.85); }
+	.chk:hover .ring { border-color: var(--pink); }
+	.chk.on .ring { background: var(--pink); border-color: var(--pink); }
+	.title-field { flex: 1; min-width: 0; display: grid; align-items: center; min-height: 44px; }
+	.row[data-tier='1'] { --tier-fill: #fce8f1; --tier-accent: #f5c8de; --tier-ink: #8a365e; }
+	.row[data-tier='2'] { --tier-fill: #fff0dc; --tier-accent: #f8d9af; --tier-ink: #825019; }
+	.row[data-tier='3'] { --tier-fill: #e8f5e3; --tier-accent: #cde8c3; --tier-ink: #37682b; }
+	.row[data-tier='4'] { --tier-fill: #e7f1ff; --tier-accent: #c7def8; --tier-ink: #2f5d85; }
+	input { width: 100%; min-width: 0; height: 44px; border: 0; background: transparent; font-size: 17px; outline: none; }
+	.completed-title { padding: 6px 2px; overflow-wrap: anywhere; }
+	.done input { color: var(--muted); text-decoration: line-through; }
+	.tier { font-size: 10px; font-weight: 600; line-height: 1; padding: 4px 7px; border-radius: 999px; flex: none; background: var(--tier-accent); color: var(--tier-ink); }
+	.flag { color: var(--pink-ink); font-weight: 700; font-size: 14px; flex: none; }
+	.add, .open { background: transparent; opacity: 0; width: 32px; height: 32px; }
+	.grip { display: grid; place-items: center; flex: none; width: 28px; height: 44px; padding: 0; color: var(--muted); cursor: grab; touch-action: none; user-select: none; opacity: .45; }
+	.grip:disabled { visibility: hidden; }
+	.grip:active { cursor: grabbing; }
+	.grip:hover, .grip:focus-visible, .row:hover .grip { opacity: 1; }
+	.row:hover .add, .row:hover .open, .row:focus-within .add, .row:focus-within .open { opacity: 1; }
+	.open.always, .open:focus-visible { opacity: .65; }
+	@media (hover: none) { .add, .open { opacity: .6; } .grip { opacity: .75; } }
+	@media (max-width: 899px) {
+		.open { width: 26px; }
+		.grip { width: 36px; }
+		input { font-size: 16px; }
+	}
+	.hint { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+	.hint button { color: var(--pink-ink); font-weight: 500; text-decoration: underline; }
+</style>

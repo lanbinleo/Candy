@@ -1,0 +1,115 @@
+<script lang="ts">
+	import '../app.css';
+	import { page } from '$app/state';
+	import { untrack } from 'svelte';
+	import { onDestroy } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { api } from '#lib/api.ts';
+	import { store } from '#lib/store.svelte.ts';
+	import type { LayoutProps } from './$types';
+
+	let { children }: LayoutProps = $props();
+	let ready = $state(false);
+
+	const nav = [
+		{ href: '/', label: '清单', paths: ['M5 6.5h14', 'M5 12h14', 'M5 17.5h9'] },
+		{ href: '/jar', label: '糖果罐', paths: ['M8 4h8', 'M7 4v2.5L5.5 9v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V9L17 6.5V4', 'M9 14.5h.01', 'M13.5 15.5h.01', 'M11.5 12h.01'] },
+		{ href: '/done', label: '已完成', paths: ['M20 6 9.5 17 4 11.5'] },
+		{ href: '/settings', label: '设置', paths: ['M4 8h8', 'M17.5 8H20', 'M4 16h2.5', 'M12 16h8', 'M15 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z', 'M9.5 13.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z'] }
+	];
+
+	const isLogin = $derived(page.url.pathname === '/login');
+	const active = (href: string) => (href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href));
+
+	// 初始化必须放在 untrack 里：store.init() 内部会读 store.syncing（$state）并写它，
+	// 若被 $effect 追踪，这个 effect 会自己失效自己，形成每秒几十次同步的死循环。
+	let started = false;
+	$effect(() => {
+		if (isLogin) {
+			ready = true;
+			return;
+		}
+		if (started) return;
+		started = true;
+		untrack(() => {
+			// 本地有缓存说明登录过：先直接渲染，校验在后台进行；只有服务器明确说没登录才跳登录页
+			const stop = store.init();
+			if (Object.keys(localStorage).some((k) => k.startsWith('candy-'))) ready = true;
+			api.me()
+				.then(() => (ready = true))
+				.catch((e) => {
+					// 断网时继续用本地缓存，只有明确 401 才回登录页
+					if (e?.status === 0) ready = true;
+					else goto('/login');
+				});
+			onDestroy(stop);
+		});
+	});
+
+	$effect(() => {
+		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+		navigator.serviceWorker.register('/sw.js').catch(() => {});
+	});
+
+	// 只在「离线」或「有待同步」时提示；平时不占版面
+	const status = $derived(!store.online ? (store.pending ? `离线 · ${store.pending} 条待同步` : '离线') : store.pending ? `${store.pending} 条待同步` : '');
+	const showStatus = $derived(!!status);
+</script>
+
+<svelte:head>
+	<title>Candy</title>
+</svelte:head>
+
+{#if isLogin}
+	{@render children()}
+{:else if ready}
+	<div class="shell">
+		<aside>
+			<div class="brand">Candy</div>
+			{#each nav as n}
+				<a href={n.href} class:on={active(n.href)}>
+					<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+						{#each n.paths as d}<path {d} />{/each}
+					</svg>
+					<span>{n.label}</span>
+				</a>
+			{/each}
+			{#if showStatus}
+				<div class="sync" class:off={!store.online}>
+					<i></i><span>{status}</span>
+				</div>
+			{/if}
+		</aside>
+		<main>
+			{#if showStatus}
+				<div class="sync top" class:off={!store.online}><i></i><span>{status}</span></div>
+			{/if}
+			{@render children()}
+		</main>
+	</div>
+{/if}
+
+<style>
+	.shell { min-height: 100dvh; }
+	main { max-width: 960px; margin: 0 auto; padding: 10px 10px 88px; }
+	aside { position: fixed; z-index: 10; bottom: 0; left: 0; right: 0; display: flex; justify-content: space-around; background: var(--card); border-top: 1px solid var(--line); padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
+	aside a { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: #b4b8be; padding: 4px 16px; position: relative; }
+	aside a.on { color: var(--ink); }
+	aside a.on::before { content: ''; position: absolute; top: -9px; width: 28px; height: 3px; border-radius: 2px; background: var(--pink); }
+	.brand { display: none; }
+	.sync { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+	.sync i { width: 7px; height: 7px; border-radius: 50%; background: var(--pink); }
+	.sync.off i { background: var(--muted); }
+	.sync.top { justify-content: flex-end; margin-bottom: 6px; }
+	aside .sync { display: none; }
+	@media (min-width: 900px) {
+		aside { top: 0; right: auto; width: 220px; flex-direction: column; justify-content: flex-start; gap: 4px; border-top: 0; border-right: 1px solid var(--line); padding: 28px 16px; }
+		aside a { flex-direction: row; gap: 12px; font-size: 15px; padding: 12px 14px; border-radius: 14px; color: var(--muted); }
+		aside a.on { background: var(--ink); color: #fff; }
+		aside a.on::before { display: none; }
+		.brand { display: block; font-size: 22px; font-weight: 600; padding: 0 14px 24px; }
+		aside .sync { display: flex; margin-top: auto; padding: 0 14px; }
+		.sync.top { display: none; }
+		main { margin-left: calc(220px + max(0px, (100vw - 220px - 960px) / 2)); margin-right: auto; padding: 40px 40px 60px; }
+	}
+</style>

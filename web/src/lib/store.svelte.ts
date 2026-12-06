@@ -1,0 +1,303 @@
+// 本地优先的任务仓库：缓存 + 离线队列 + 同步（见 docs/01-prd.md「同步协议」）
+import { api, ApiError, type Change, type Fields, type Task } from './api.ts';
+
+const K_TASKS = 'candy-tasks';
+const K_QUEUE = 'candy-queue';
+const K_REV = 'candy-rev';
+
+function load<T>(key: string, d: T): T {
+	try {
+		const raw = localStorage.getItem(key);
+		return raw == null ? d : (JSON.parse(raw) as T);
+	} catch {
+		return d;
+	}
+}
+function save(key: string, v: unknown) {
+	try {
+		localStorage.setItem(key, JSON.stringify(v));
+	} catch {
+		// 配额满只是少了缓存，不影响内存里的状态
+	}
+}
+
+const uuid = () => crypto.randomUUID();
+const nowISO = () => new Date().toISOString();
+
+class Store {
+	/** 全部任务（含已完成、软删除的，视图层自行过滤） */
+	tasks = $state<Record<string, Task>>({});
+	/** 待发送队列：同一任务的改动合并为一条 */
+	queue = $state<Change[]>([]);
+	rev = 0;
+	online = $state(true);
+	syncing = $state(false);
+	error = $state('');
+	ready = $state(false);
+
+	private timer: ReturnType<typeof setInterval> | undefined;
+	private again = false;
+	private inited = false;
+
+	pending = $derived(this.queue.length);
+
+	/** 启动：先读本地缓存立刻可用，再后台同步。只跑一次，重入直接忽略 */
+	init() {
+		if (this.inited) return () => {};
+		this.inited = true;
+		this.tasks = load<Record<string, Task>>(K_TASKS, {});
+		this.queue = load<Change[]>(K_QUEUE, []);
+		this.rev = load<number>(K_REV, 0);
+		this.ready = true;
+		this.online = navigator.onLine;
+
+		// 监听器存下来，卸载时能真正撤掉（否则切页面会越积越多）
+		const kick = () => void this.sync();
+		const onOnline = () => kick();
+		const onOffline = () => (this.online = false);
+		const onVisible = () => {
+			if (document.visibilityState === 'visible') kick();
+		};
+		window.addEventListener('online', onOnline);
+		window.addEventListener('offline', onOffline);
+		document.addEventListener('visibilitychange', onVisible);
+		this.timer = setInterval(kick, 30_000);
+		kick();
+
+		return () => {
+			clearInterval(this.timer);
+			window.removeEventListener('online', onOnline);
+			window.removeEventListener('offline', onOffline);
+			document.removeEventListener('visibilitychange', onVisible);
+			this.inited = false;
+		};
+	}
+
+	/** 登出时清空本地数据 */
+	reset() {
+		this.tasks = {};
+		this.queue = [];
+		this.rev = 0;
+		for (const k of [K_TASKS, K_QUEUE, K_REV]) localStorage.removeItem(k);
+	}
+
+	private persist() {
+		save(K_TASKS, this.tasks);
+		save(K_QUEUE, this.queue);
+		save(K_REV, this.rev);
+	}
+
+	/** 本地改动：立即生效 + 入队（同一任务合并，字段取最新） + 触发同步 */
+	private enqueue(id: string, fields: Fields) {
+		const cur = this.tasks[id];
+		const ts = new Date(Math.max(Date.now(), cur ? Date.parse(cur.updated_at) + 1 : 0)).toISOString();
+		if (cur) this.tasks[id] = { ...cur, ...fields, updated_at: ts } as Task;
+		const i = this.queue.findIndex((q) => q.id === id);
+		if (i >= 0) this.queue[i] = { id, updated_at: ts, fields: { ...this.queue[i].fields, ...fields } };
+		else this.queue.push({ id, updated_at: ts, fields });
+	}
+
+	private flush() {
+		this.persist();
+		void this.sync();
+	}
+
+	private mutate(id: string, fields: Fields) {
+		this.enqueue(id, fields);
+		this.flush();
+	}
+
+	// —— 视图查询 ——
+	live = $derived(Object.values(this.tasks).filter((t) => !t.deleted_at));
+
+	children(parentId: string | null): Task[] {
+		return this.live.filter((t) => t.parent_id === parentId).sort((a, b) => a.pos - b.pos || a.id.localeCompare(b.id));
+	}
+
+	roots(delayed: boolean): Task[] {
+		return this.children(null)
+			.filter((t) => t.status !== 'done' && t.status !== 'cancelled' && (t.status === 'delayed') === delayed)
+			.sort((a, b) => (a.tier ?? 5) - (b.tier ?? 5));
+	}
+
+	/** 任务自身加所有未删除后代 */
+	subtree(id: string): Task[] {
+		const out: Task[] = [];
+		const walk = (pid: string) => {
+			for (const c of this.children(pid)) {
+				out.push(c);
+				walk(c.id);
+			}
+		};
+		const self = this.tasks[id];
+		if (self) out.push(self);
+		walk(id);
+		return out;
+	}
+
+	// —— 写操作 ——
+	/** 新建任务；顶层会识别标题里的 T1~T4 前缀。返回新任务 id */
+	add(title: string, parentId: string | null = null, opts: { after?: string | null } = {}): string | null {
+		let t = title.trim();
+		if (!t) return null;
+		let tier: number | null = null;
+		if (parentId == null) {
+			const m = /^[Tt]([1-4])\s+(.+)$/.exec(t);
+			if (m) {
+				tier = Number(m[1]);
+				t = m[2].trim();
+			}
+		}
+		const sibs = this.children(parentId);
+		const anchor = sibs.findIndex((s) => s.id === opts.after);
+		const index = opts.after === null ? 0 : anchor < 0 ? sibs.length : anchor + 1;
+		const pos = this.positionAt(sibs, index);
+		const id = uuid();
+		const ts = nowISO();
+		const fields: Fields = { parent_id: parentId, pos, title: t, status: 'todo', tier, flag: null, created_at: ts };
+		this.tasks[id] = { id, parent_id: parentId, pos, title: t, status: 'todo', tier, flag: null, note: null, source: 'manual', source_ref: null, created_at: ts, updated_at: ts, completed_at: null, deleted_at: null, rev: 0 };
+		this.queue.push({ id, updated_at: ts, fields: { ...fields, source: 'manual' } });
+		this.flush();
+		return id;
+	}
+
+	private positionAt(sibs: Task[], index: number): number {
+		const prev = sibs[index - 1]?.pos;
+		const next = sibs[index]?.pos;
+		const pos = prev === undefined ? (next ?? 2) - 1 : next === undefined ? prev + 1 : prev / 2 + next / 2;
+		if (Number.isFinite(pos) && (prev === undefined || pos > prev) && (next === undefined || pos < next)) return pos;
+
+		// Equal or tightly packed positions leave no representable midpoint.
+		for (const [i, sibling] of sibs.entries()) {
+			const pos = i < index ? i + 1 : i + 2;
+			if (sibling.pos !== pos) this.enqueue(sibling.id, { pos });
+		}
+		return index + 1;
+	}
+
+	move(id: string, targetId: string, side: 'before' | 'after') {
+		const task = this.tasks[id];
+		const target = this.tasks[targetId];
+		if (!task || !target || task.deleted_at || target.deleted_at || id === targetId || task.parent_id !== target.parent_id) return;
+		if (task.parent_id === null && (
+			task.tier !== target.tier || (task.status === 'delayed') !== (target.status === 'delayed')
+			|| task.status === 'done' || task.status === 'cancelled' || target.status === 'done' || target.status === 'cancelled'
+		)) return;
+		const sibs = this.children(task.parent_id);
+		const from = sibs.findIndex((s) => s.id === id);
+		const to = sibs.findIndex((s) => s.id === targetId);
+		if (from < 0 || to < 0) return;
+		if ((side === 'before' && from === to - 1) || (side === 'after' && from === to + 1)) return;
+		sibs.splice(from, 1);
+		const index = sibs.findIndex((s) => s.id === targetId) + (side === 'after' ? 1 : 0);
+		this.mutate(id, { pos: this.positionAt(sibs, index) });
+	}
+
+	edit(id: string, fields: Fields) {
+		if (this.tasks[id]) this.mutate(id, fields);
+	}
+
+	/** 勾选子项（单个，不连带） */
+	toggle(id: string) {
+		const t = this.tasks[id];
+		if (!t) return;
+		if (t.status === 'done') this.mutate(id, { status: 'todo', completed_at: null });
+		else this.mutate(id, { status: 'done', completed_at: nowISO() });
+	}
+
+	/**
+	 * 完成顶层任务：整棵子树一起标记（未完成的子项也记完成时间，整块进罐子）。
+	 * 返回撤销函数：把每个节点的状态与完成时间还原。
+	 */
+	complete(id: string): () => void {
+		const before = this.subtree(id).map((t) => ({ id: t.id, status: t.status, completed_at: t.completed_at }));
+		const ts = nowISO();
+		for (const b of before) {
+			if (b.status !== 'done') this.mutate(b.id, { status: 'done', completed_at: ts });
+		}
+		// 顶层自己一定要带完成时间
+		if (this.tasks[id]?.completed_at == null) this.mutate(id, { status: 'done', completed_at: ts });
+		return () => {
+			for (const b of before) this.mutate(b.id, { status: b.status, completed_at: b.completed_at });
+		};
+	}
+
+	/** 软删除（连同子树）；返回撤销函数 */
+	remove(id: string): () => void {
+		const ids = this.subtree(id).map((t) => t.id);
+		const ts = nowISO();
+		for (const i of ids) this.mutate(i, { deleted_at: ts });
+		return () => {
+			for (const i of ids) this.mutate(i, { deleted_at: null });
+		};
+	}
+
+	/** Tab 缩进：成为上一个同级的最后一个子项 */
+	indent(id: string) {
+		const t = this.tasks[id];
+		if (!t) return;
+		const sibs = t.parent_id === null ? this.roots(t.status === 'delayed') : this.children(t.parent_id);
+		const i = sibs.findIndex((s) => s.id === id);
+		if (i <= 0) return;
+		const prev = sibs[i - 1];
+		const kids = this.children(prev.id);
+		this.mutate(id, { parent_id: prev.id, pos: (kids.length ? kids[kids.length - 1].pos : 0) + 1, tier: null });
+	}
+
+	/** Shift+Tab 反缩进：成为父级的下一个同级 */
+	outdent(id: string) {
+		const t = this.tasks[id];
+		if (!t || t.parent_id == null) return;
+		const parent = this.tasks[t.parent_id];
+		if (!parent) return;
+		const sibs = this.children(parent.parent_id);
+		const i = sibs.findIndex((s) => s.id === parent.id);
+		const pos = sibs[i + 1] ? (parent.pos + sibs[i + 1].pos) / 2 : parent.pos + 1;
+		this.mutate(id, { parent_id: parent.parent_id, pos, tier: parent.parent_id == null ? parent.tier : null });
+	}
+
+	// —— 同步 ——
+	/** 推送队列并拉增量；并发调用会合并成紧接着的下一轮 */
+	async sync() {
+		if (this.syncing) {
+			this.again = true;
+			return;
+		}
+		this.syncing = true;
+		try {
+			do {
+				this.again = false;
+				const sent = this.queue.slice(0, 500).map((q) => ({ ...q, fields: { ...q.fields } }));
+				const res = sent.length ? await api.push(this.rev, sent) : await api.pull(this.rev);
+				// 已发出的改动出队；发送期间新产生的改动（同一任务 updated_at 更新）保留
+				this.queue = this.queue.filter((q) => {
+					const s = sent.find((x) => x.id === q.id);
+					return !(s && s.updated_at === q.updated_at);
+				});
+				this.merge(res.tasks);
+				this.rev = Math.max(this.rev, res.rev);
+				this.persist();
+				this.online = true;
+				this.error = '';
+			} while (this.again || this.queue.length);
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 0) this.online = false;
+			else if (e instanceof ApiError && e.status === 401) {
+				this.error = '登录已过期';
+				window.location.href = '/login';
+			} else this.error = (e as Error).message;
+		} finally {
+			this.syncing = false;
+		}
+	}
+
+	/** 合并服务端数据：队列里还有未发出改动的字段，以本地为准 */
+	private merge(remote: Task[]) {
+		for (const r of remote) {
+			const q = this.queue.find((x) => x.id === r.id);
+			this.tasks[r.id] = q ? ({ ...r, ...q.fields } as Task) : r;
+		}
+	}
+}
+
+export const store = new Store();

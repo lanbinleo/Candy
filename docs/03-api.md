@@ -1,0 +1,241 @@
+# Candy API（Agent 版）
+
+给自动化 Agent 读写待办的接口说明。浏览器界面使用同一套 API。
+
+- **Base URL**：`https://candy.example.com/api`，使用你自己的部署域名
+- **鉴权**：`Authorization: Bearer <CANDY_AGENT_TOKEN>`
+- **数据格式**：请求与响应都是 JSON（UTF-8）
+- **时间**：ISO 8601 UTC，如 `2026-01-01T10:15:00.000Z`。「今天/本周/连续天数」按 `TZ_APP` 计算，默认 `Asia/Shanghai`。
+- **请求体上限**：1 MB
+
+---
+
+## 一、任务对象 Task
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | string | 客户端生成即可（`[A-Za-z0-9_-]`），服务端按此幂等 |
+| `parent_id` | string \| null | 父任务；`null` 为顶层。层数不限 |
+| `pos` | number | 同级排序，越小越靠前；新建省略则自动排到末尾 |
+| `title` | string | 标题，必填，≤500 字 |
+| `status` | enum | `todo` / `doing` / `done` / `cancelled` / `delayed` |
+| `tier` | number \| null | `1`~`4`，只对顶层有意义 |
+| `flag` | enum \| null | `important` / `star` / `null` |
+| `note` | string \| null | 备注 |
+| `source` | string \| null | 来源标记，例如 `my-agent` |
+| `source_ref` | string \| null | 外部唯一标识（如邮件 Message-ID），**唯一索引，幂等键** |
+| `created_at` | string | 创建时间（UTC ISO） |
+| `updated_at` | string | 最后修改时间 |
+| `completed_at` | string \| null | 完成时间 |
+| `deleted_at` | string \| null | 软删除时间 |
+| `rev` | number | 单调递增的同步游标，只读 |
+
+**语义要点**
+
+- 只有顶层任务会进「糖果罐」（`/stats` 的 `candies`）；子项各自记完成时间，用于时间线与热力图。
+- `status` 改成 `done` 且没给 `completed_at` 时，服务端自动补当前时间；改成其他状态会自动清空 `completed_at`。
+- 删除是**软删除**，且会连同整棵子树一起标记。
+- 新建顶层任务时，标题以 `T1`~`T4` 开头会被自动识别成 Tier 并从标题里剥掉（`"T2 复习化学"` → `title="复习化学"`, `tier=2`）。
+
+---
+
+## 二、接口
+
+### 1. 查询任务
+
+```
+GET /api/tasks?status=todo&tier=1&parent_id=null
+```
+
+| 参数 | 说明 |
+|---|---|
+| `status` | 可选，按状态过滤 |
+| `tier` | 可选，1~4 |
+| `parent_id` | 可选，传 `null` 只取顶层；传具体 id 取该任务的子项 |
+
+返回：
+
+```json
+{ "tasks": [ { "id": "a1", "title": "写周报", "status": "todo", "tier": 2, "...": "..." } ] }
+```
+
+排序：`tier` 升序（无 Tier 排最后），再按 `pos`。**不分页**，一次返回全部匹配项。
+
+### 2. 新建任务
+
+```
+POST /api/tasks
+Content-Type: application/json
+
+{ "title": "T2 复习化学", "parent_id": null, "source": "my-agent", "source_ref": "mail-12345" }
+```
+
+- `id` 可省略（服务端生成 UUID），也可自带以保证重放安全。
+- **带 `source_ref` 且已存在时，直接返回已有记录（HTTP 200，不是 201）**，可用于邮件重复导入。
+- 成功返回 `201` + 完整任务对象。
+
+### 3. 修改任务
+
+```
+PATCH /api/tasks/:id
+Content-Type: application/json
+
+{ "status": "done" }
+```
+
+只传要改的字段。返回修改后的完整任务。
+
+### 4. 删除任务（含子树）
+
+```
+DELETE /api/tasks/:id      → 204
+```
+
+### 5. 增量同步
+
+```
+GET /api/sync?since=<rev>
+```
+
+返回自 `rev` 之后所有变化的任务（含软删除的）：
+
+```json
+{ "rev": 152, "tasks": [ { "id": "a1", "deleted_at": "2026-01-01T10:20:00.000Z", "...": "..." } ] }
+```
+
+### 6. 批量提交变更
+
+```
+POST /api/sync
+
+{
+  "since": 120,
+  "changes": [
+    { "id": "a1", "updated_at": "2026-01-01T10:15:00.000Z", "fields": { "title": "改个名" } },
+    { "id": "b2", "updated_at": "2026-01-01T10:15:01.000Z",
+      "fields": { "title": "新任务", "status": "todo", "tier": 1 } }
+  ]
+}
+```
+
+- 单次最多 500 条。
+- 新任务只需 `fields.title`；其余字段有默认值。
+- 返回同 `GET /sync` 的结构（`since` 之后的全部增量），便于一次拿到别人改的东西。
+
+### 7. 统计（糖果罐）
+
+```
+GET /api/stats
+```
+
+返回 `today` / `total` / `today_done` / `week_done` / `streak` / `by_tier` / `heat` / `candies` / `timeline`。
+
+### 8. 备份与恢复
+
+```
+GET  /api/export                    → { version, exported_at, tasks: [...] }
+POST /api/import?dry_run=1          → { dry_run: true, incoming, current }   预览
+POST /api/import                    → 整库替换，返回 { dry_run:false, imported, rev, tasks }
+```
+
+---
+
+## 三、并发与幂等
+
+- **幂等**：`source_ref` 唯一；`POST /tasks` 重复调用不会产生重复数据。
+- **冲突**：字段级「最后写入者胜」。每个字段记录自己的时间戳（服务端按 `updated_at` 比较），所以 A 设备改标题、B 设备同时改状态，两边都不会丢。
+- **游标**：`rev` 单调递增。客户端保存上次拿到的 `rev`，下次带 `since=<rev>` 即可增量拉取。
+
+---
+
+## 四、错误
+
+统一信封：
+
+```json
+{ "error": { "code": "VALIDATION", "message": "参数不合法", "details": [ ... ] } }
+```
+
+| HTTP | code | 含义 |
+|---|---|---|
+| 400 | `VALIDATION` | 参数不合法（附 zod issues） |
+| 401 | `UNAUTHORIZED` | Token / 会话无效 |
+| 403 | `CSRF` | 带 `Origin` 且与 Host 不一致（仅浏览器场景） |
+| 404 | `NOT_FOUND` | 任务或接口不存在 |
+| 409 | `CONSTRAINT` | 违反唯一/外键约束（如 `source_ref` 冲突） |
+| 413 | `TOO_LARGE` | 请求体超过 1 MB |
+| 429 | `TOO_MANY_REQUESTS` | 密码登录失败过多（Agent 用 Token 不受影响） |
+| 503 | `NOT_CONFIGURED` | 服务端未配置密码哈希 |
+
+---
+
+## 五、照抄就能用的例子
+
+### curl
+
+```bash
+export CANDY_TOKEN='<你的 CANDY_AGENT_TOKEN>'
+export CANDY_API='https://candy.example.com/api'   # 换成你自己的部署地址
+
+# 建一条
+curl -s -X POST "$CANDY_API/tasks" \
+  -H "Authorization: Bearer $CANDY_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"T2 复习化学","source":"my-agent"}'
+
+# 查今天的待办
+curl -s "$CANDY_API/tasks?status=todo&parent_id=null" \
+  -H "Authorization: Bearer $CANDY_TOKEN"
+
+# 勾完成
+curl -s -X PATCH "$CANDY_API/tasks/<id>" \
+  -H "Authorization: Bearer $CANDY_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"done"}'
+```
+
+### Python（幂等导入邮件待办）
+
+```python
+import os, requests
+
+API = os.environ["CANDY_API"]
+H = {"Authorization": f"Bearer {os.environ['CANDY_TOKEN']}"}
+
+def upsert_from_mail(msg_id: str, title: str, note: str = "") -> dict:
+    r = requests.post(f"{API}/tasks", headers=H, json={
+        "title": title,
+        "note": note,
+        "source": "my-agent",
+        "source_ref": msg_id,      # 同一封邮件重复跑不会产生重复任务
+    }, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+def mark_done(task_id: str) -> dict:
+    r = requests.patch(f"{API}/tasks/{task_id}", headers=H, json={"status": "done"}, timeout=10)
+    r.raise_for_status()
+    return r.json()
+```
+
+### 增量轮询（只取变化）
+
+```python
+rev = 0
+while True:
+    r = requests.get(f"{API}/sync", headers=H, params={"since": rev}, timeout=10)
+    data = r.json()
+    for t in data["tasks"]:
+        handle(t)          # 含 deleted_at 非空的删除事件
+    rev = data["rev"]
+    time.sleep(30)
+```
+
+---
+
+## 六、边界
+
+- 没有分页：任务多时 `/tasks` 会返回全部，Agent 端自己裁剪。
+- 没有批量删除接口；需要删多棵树就多次 `DELETE`，或走 `/sync` 提交 `deleted_at`。
+- Tier 只影响顶层排序，给子项设 `tier` 不会报错但没有展示意义。
+- 所有「今天/本周」口径都按 `TZ_APP`（默认 `Asia/Shanghai`）。

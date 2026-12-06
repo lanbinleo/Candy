@@ -1,0 +1,46 @@
+# Candy
+
+Candy 是一个可以自托管的单人待办清单。随手记下任务，拆成子任务，完成一项顶层任务就往糖果罐里放一颗糖。手机和电脑共用一份清单，离线改动会在恢复联网后同步。
+
+## 部署
+
+在装有 Git、Docker 和 Docker Compose v2 的服务器上运行。
+
+```bash
+git clone https://github.com/lanbinleo/Candy.git
+cd Candy
+bash scripts/setup.sh
+```
+
+按提示设置登录密码。脚本会构建镜像、把密码哈希写入 `.env`，并启动服务。Candy 默认监听服务器的 `127.0.0.1:3000`。要从手机或其他设备访问，按[部署手册](docs/02-runbook.md)配置 HTTPS 反向代理。时区、端口等配置见 [`.env.example`](.env.example)。
+
+SQLite 存在 Docker 命名卷中。设置页可以导出 JSON 备份，也可以预览并导入备份。导入会替换现有任务。
+
+## 用自己的 AI 定制
+
+Fork 本仓库，在你用的 AI 编程工具中打开自己的副本。可以直接从下面这段提示开始。
+
+> 这是我的 Candy 待办应用。请先读 README 和 `docs/01-prd.md`，把界面强调色改成我指定的颜色。保留任务同步和原有数据，再运行相关检查。
+
+- 界面和配色在 [`web/src/`](web/src/)，其中 [`app.css`](web/src/app.css) 定义全局颜色。
+- 任务、同步和数据逻辑在 [`server/src/`](server/src/)，设计说明见[产品与数据模型](docs/01-prd.md)。
+- AI 如果需要操作已部署的清单，可以用自己的 Agent 接入 [Candy API](docs/03-api.md)。在服务器上配置 `CANDY_AGENT_TOKEN`，在 Agent 的凭据设置中保存该值。Token 有清单读写和导入权限。
+
+定制代码只需要仓库副本。保留自己的 `.env`、数据库和备份在私有环境中。Candy 本身无需 AI 账号或模型 API Key。
+
+## 开发检查
+
+源码开发使用 Node 24 和 pnpm 11。安装依赖后可运行构建、类型检查及测试。
+
+```bash
+pnpm --dir server install --frozen-lockfile
+pnpm --dir web install --frozen-lockfile
+pnpm --dir server check
+pnpm --dir server test
+pnpm --dir web check
+pnpm --dir web build
+pnpm --dir web exec playwright install chromium
+pnpm --dir web test:e2e
+```
+
+在 NixOS 上，可用 `CANDY_CHROMIUM_BIN=$(command -v chromium)` 指定系统 Chromium。

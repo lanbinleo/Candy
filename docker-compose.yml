@@ -1,0 +1,23 @@
+services:
+  candy:
+    build: .
+    image: candy:latest
+    container_name: candy
+    restart: unless-stopped
+    ports:
+      # 默认只绑本机回环，外部访问走反代/tailscale serve（要直接暴露改 ${BIND:-127.0.0.1}）
+      - '${BIND:-127.0.0.1}:${PORT:-3000}:3000'
+    environment:
+      # 由 bash scripts/setup.sh 写入 .env
+      CANDY_PASSWORD_HASH: ${CANDY_PASSWORD_HASH:?请先在 .env 里设置 CANDY_PASSWORD_HASH}
+      # 可选：给 Agent 用的静态 Token；留空则只启用密码登录
+      CANDY_AGENT_TOKEN: ${CANDY_AGENT_TOKEN:-}
+      TZ_APP: ${TZ_APP:-Asia/Shanghai}
+      # 仅在内网用 http 调试时设 1，上公网/HTTPS 必须保持 0
+      CANDY_INSECURE_COOKIE: ${CANDY_INSECURE_COOKIE:-0}
+      # 放在可信反代后面时设 1，登录限速才按真实 IP 计数
+      CANDY_TRUST_PROXY: ${CANDY_TRUST_PROXY:-0}
+    volumes:
+      - candy-data:/data
+volumes:
+  candy-data:
