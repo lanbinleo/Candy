@@ -1,8 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 
 // 端到端测试：起一个独立端口的服务 + 临时数据库，不碰本机日常数据
 const PORT = 3100;
-const DB = '/tmp/candy-e2e.db';
+const DB = '/tmp/candy-e2e-' + randomUUID() + '.db';
 
 export default defineConfig({
 	testDir: './tests/e2e',
@@ -23,7 +24,7 @@ export default defineConfig({
 		{ name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 900 } } }
 	],
 	webServer: {
-		command: `rm -f ${DB} ${DB}-wal ${DB}-shm && node src/index.ts`,
+		command: 'node src/index.ts',
 		cwd: '../server',
 		port: PORT,
 		reuseExistingServer: false,

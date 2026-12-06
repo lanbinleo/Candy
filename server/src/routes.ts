@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { tx } from './db.ts';
 import { computeStats } from './stats.ts';
+import { exportTime, restoreTime, timeBackup } from './time/backup.ts';
 import { badRequest, notFound } from './lib/errors.ts';
 import { nowISO } from './lib/time.ts';
 import { STATUS, applyChange, changeSchema, changesSince, fieldsSchema, getTask, idSchema, nextPos, parseTitle, subtreeIds, toTask, type TaskRow } from './tasks.ts';
@@ -105,25 +106,35 @@ export function routes(db: DatabaseSync) {
 	r.get('/export', (c) => {
 		const rows = db.prepare('SELECT * FROM task ORDER BY created_at').all() as unknown as TaskRow[];
 		c.header('Content-Disposition', 'attachment; filename="candy-backup.json"');
-		return c.json({ version: 1, exported_at: nowISO(), tasks: rows.map(toTask) });
+		return c.json({ version: 2, exported_at: nowISO(), tasks: rows.map(toTask), time: exportTime(db) });
 	});
 
 	// —— 恢复：dry_run=1 只预览；否则整库替换，并给每条任务分配新的 rev
 	r.post('/import', async (c) => {
-		const b = parse(z.object({ version: z.literal(1), tasks: z.array(z.object({ id: idSchema, updated_at: z.string().max(40), fields: z.undefined().optional() }).passthrough()).max(20000) }), await json(c));
+		const tasks = z.array(z.object({ id: idSchema, updated_at: z.string().max(40), fields: z.undefined().optional() }).passthrough()).max(20000);
+		const b = parse(z.discriminatedUnion('version', [
+			z.object({ version: z.literal(1), tasks }),
+			z.object({ version: z.literal(2), tasks, time: timeBackup })
+		]), await json(c));
 		const items = b.tasks.map((t) => {
 			const { id, updated_at, rev: _r, fa: _f, ...rest } = t as Record<string, any>;
 			return { id: id as string, updated_at: updated_at as string, fields: parse(fieldsSchema, rest) };
 		});
 		for (const it of items) parse(changeSchema, it);
-		if (c.req.query('dry_run') === '1') {
-			const cur = db.prepare('SELECT COUNT(*) AS n FROM task WHERE deleted_at IS NULL').get() as { n: number };
-			return c.json({ dry_run: true, incoming: items.length, current: cur.n });
-		}
+		const dry = c.req.query('dry_run') === '1';
+		const current = db.prepare('SELECT COUNT(*) AS n FROM task WHERE deleted_at IS NULL').get()!.n;
 		tx(db, () => {
+			if (dry) db.exec('SAVEPOINT preview');
 			db.exec('DELETE FROM task');
-			for (const it of items) applyChange(db, it);
+			const ids = new Set<string>();
+			for (const it of items) {
+				if (ids.has(it.id) || !applyChange(db, it)) throw badRequest('备份有重复任务');
+				ids.add(it.id);
+			}
+			if (b.version === 2) restoreTime(db,b.time);
+			if (dry) db.exec('ROLLBACK TO preview; RELEASE preview');
 		});
+		if (dry) return c.json({ dry_run:true, current, incoming:items.length, time_entries:b.version === 2 ? b.time.entries.length : null });
 		return c.json({ dry_run: false, imported: items.length, ...changesSince(db, 0) });
 	});
 

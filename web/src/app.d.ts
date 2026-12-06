@@ -5,7 +5,10 @@ declare global {
 		// interface Error {}
 		// interface Locals {}
 		// interface PageData {}
-		// interface PageState {}
+		interface PageState {
+			journalDialog?: { kind: 'capture' | 'gap' | 'review'; date: string; start: number; id?: string };
+			taskSheet?: string;
+		}
 		// interface Platform {}
 	}
 }

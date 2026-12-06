@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { migrateTime } from './time/model.ts';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS task (
@@ -43,6 +44,7 @@ export function openDb(path: string): DatabaseSync {
 	db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
 	db.exec(SCHEMA);
 	db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('rev', 0)").run();
+	tx(db, () => migrateTime(db));
 	return db;
 }
 

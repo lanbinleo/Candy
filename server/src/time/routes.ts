@@ -1,0 +1,96 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { Hono, type Context } from 'hono';
+import { z } from 'zod';
+import { tx } from '../db.ts';
+import { badRequest, notFound } from '../lib/errors.ts';
+import { nowISO, today } from '../lib/time.ts';
+import { TZ_APP } from '../config.ts';
+import { day, entryFields, parse, prefsSchema, tagSchema } from './model.ts';
+import { categoryInput, createCategory, listCategories, removeCategory, updateCategory } from './categories.ts';
+import { applySleep, createEntries, entries, one, settings, splitEntry, tags, writeEntry } from './entries.ts';
+import { summarize } from './stats.ts';
+
+async function body(c: Context) {
+	return c.req.json().catch(() => { throw badRequest('请求体须为 JSON'); });
+}
+function range(c: Context) {
+	const date = c.req.query('date');
+	const from = parse(day, date ?? c.req.query('from') ?? today());
+	const to = parse(day, date ?? c.req.query('to') ?? from);
+	const days = (Date.parse(to) - Date.parse(from))/86400000 + 1;
+	if (days < 1 || days > 366) throw badRequest('查询范围须在 1 到 366 天内');
+	return { from, to, days };
+}
+
+export function timeRoutes(db: DatabaseSync) {
+	const r = new Hono();
+	r.get('/config', (c) => c.json({ today: today(), time_zone: TZ_APP, categories: listCategories(db), settings: settings(db), tags: tags(db) }));
+	r.put('/settings', async (c) => {
+		const p = parse(prefsSchema, await body(c));
+		db.prepare('UPDATE time_settings SET unit_min=?,sleep_start=?,sleep_end=? WHERE id=1').run(p.unit_min,p.sleep_start,p.sleep_end);
+		return c.json(p);
+	});
+	r.post('/categories', async (c) => {
+		const input = parse(categoryInput, await body(c));
+		return c.json(tx(db, () => createCategory(db, input)), 201);
+	});
+	r.put('/categories/:id', async (c) => {
+		const input = parse(categoryInput, await body(c));
+		return c.json(tx(db, () => updateCategory(db, c.req.param('id'), input)));
+	});
+	r.delete('/categories/:id', (c) => c.json({ category: tx(db, () => removeCategory(db, c.req.param('id'))) }));
+	r.post('/tags', async (c) => {
+		const t = parse(tagSchema.omit({ id:true }), await body(c));
+		const id = randomUUID();
+		db.prepare('INSERT INTO time_tag VALUES(?,?,?,?) ON CONFLICT(kind,name) DO NOTHING').run(id,t.kind,t.name,t.description);
+		return c.json(db.prepare('SELECT * FROM time_tag WHERE kind=? AND name=?').get(t.kind,t.name));
+	});
+	r.patch('/tags/:id', async (c) => {
+		const t = parse(tagSchema.pick({ name:true, description:true }), await body(c));
+		const res = db.prepare('UPDATE time_tag SET name=?,description=? WHERE id=?').run(t.name,t.description,c.req.param('id'));
+		if (!res.changes) throw notFound('标签');
+		return c.body(null,204);
+	});
+	r.get('/entries', (c) => {
+		const { from,to } = range(c);
+		return c.json(entries(db,from,to));
+	});
+	r.get('/suggestions', (c) => {
+		const category_id = parse(entryFields.shape.category_id,c.req.query('category_id'));
+		const rows = db.prepare(`SELECT json_extract(data,'$.title') AS title FROM time_entry
+			WHERE json_extract(data,'$.category_id')=? GROUP BY title ORDER BY COUNT(*) DESC, MAX(date) DESC, MAX(start_min) DESC LIMIT 10`).all(category_id);
+		return c.json(rows.map((r) => r.title));
+	});
+	r.post('/entries', async (c) => {
+		const raw = await body(c);
+		const inputs = parse(z.array(entryFields).min(1).max(500), Array.isArray(raw) ? raw : [raw]);
+		return c.json(tx(db, () => inputs.flatMap((e) => createEntries(db,e))),201);
+	});
+	r.patch('/entries/:id', async (c) => {
+		const raw = await body(c);
+		const parsed = parse(entryFields.omit({source_ref:true}).partial(), raw);
+		const patch = Object.fromEntries(Object.entries(parsed).filter(([key]) => Object.hasOwn(raw,key)));
+		return c.json(tx(db, () => {
+			const e = one(db,c.req.param('id'),c.req.header('If-Match'));
+			return writeEntry(db,{ ...e, ...patch, updated_at: nowISO() },true);
+		}));
+	});
+	r.post('/entries/:id/split', async (c) => {
+		const { split_at_min } = parse(z.strictObject({ split_at_min:z.number().int() }), await body(c));
+		return c.json(tx(db, () => splitEntry(db,one(db,c.req.param('id'),c.req.header('If-Match')),split_at_min)));
+	});
+	r.delete('/entries/:id', (c) => {
+		tx(db, () => {
+			const e = one(db,c.req.param('id'),c.req.header('If-Match'));
+			db.prepare('DELETE FROM time_entry WHERE id=?').run(e.id);
+		});
+		return c.body(null,204);
+	});
+	r.post('/sleep/apply', (c) => c.json(tx(db, () => applySleep(db,parse(day,c.req.query('date'))))));
+	r.get('/stats', (c) => {
+		const { from,to,days } = range(c);
+		return c.json(summarize(entries(db,from,to),tags(db),days,listCategories(db)));
+	});
+	return r;
+}

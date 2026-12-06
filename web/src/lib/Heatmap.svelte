@@ -65,7 +65,7 @@
 		return out;
 	});
 
-	const shade = (n: number) => (n < 0 ? 'transparent' : n === 0 ? '#eef0f2' : n <= 2 ? '#ffe3f1' : n <= 5 ? '#ffc6e5' : '#ffa8d6');
+	const shade = (n: number) => (n < 0 ? 'transparent' : n === 0 ? 'var(--heat-0)' : n <= 2 ? 'var(--heat-1)' : n <= 5 ? 'var(--heat-2)' : 'var(--heat-3)');
 	const WD = ['一', '二', '三', '四', '五', '六', '日'];
 	const total = $derived(Object.values(heat).reduce((a, b) => a + b, 0));
 </script>

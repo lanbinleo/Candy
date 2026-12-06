@@ -22,6 +22,7 @@ import { PUBLIC_DIR } from './config.ts';
 import { errorResponse } from './lib/errors.ts';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { routes } from './routes.ts';
+import { timeRoutes } from './time/routes.ts';
 
 const CSP = [
 	"default-src 'self'",
@@ -56,9 +57,11 @@ export function createApp(db: DatabaseSync) {
 		}
 	});
 
-	// 请求体上限：登录接口最严，其余 API 1MB
+	// 完整备份可超过普通 API 的请求体限制。
 	const tooLarge = (c: any) => c.json({ error: { code: 'TOO_LARGE', message: '请求体过大' } }, 413);
-	app.use('/api/*', bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge }));
+	const apiLimit = bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge });
+	const backupLimit = bodyLimit({ maxSize: 64 * 1024 * 1024, onError: tooLarge });
+	app.use('/api/*', (c,next) => (c.req.path === '/api/import' ? backupLimit : apiLimit)(c,next));
 	app.use('/api/auth/login', bodyLimit({ maxSize: 10 * 1024, onError: tooLarge }));
 
 	// CSRF：同源检查（有 Origin 时必须与请求 Host 一致）
@@ -112,6 +115,7 @@ export function createApp(db: DatabaseSync) {
 	app.get('/api/auth/me', (c) => c.body(null, 204));
 
 	app.route('/api', routes(db));
+	app.route('/api/time', timeRoutes(db));
 	// 未命中的 API 路径返回 JSON 404，不要落到静态托管去返回 index.html
 	app.all('/api/*', (c) => c.json({ error: { code: 'NOT_FOUND', message: '接口不存在' } }, 404));
 
@@ -120,10 +124,11 @@ export function createApp(db: DatabaseSync) {
 	if (existsSync(join(root, 'index.html'))) {
 		app.use('*', async (c, next) => {
 			await next();
-			if (c.res.status === 200 && c.req.path.startsWith('/_app/')) c.header('Cache-Control', 'public, max-age=31536000, immutable');
+			if (c.res.status === 200 && c.req.path.startsWith('/_app/immutable/')) c.header('Cache-Control', 'public, max-age=31536000, immutable');
 			else if (c.res.headers.get('content-type')?.includes('text/html')) c.header('Cache-Control', 'no-cache');
 		});
 		app.use('*', serveStatic({ root }));
+		app.get('/_app/*', (c) => c.notFound());
 		app.get('*', serveStatic({ root, path: 'index.html' }));
 	} else {
 		app.get('/', (c) => c.text('前端未构建：请先 pnpm --dir web build，或设置 CANDY_PUBLIC 指向构建目录。'));

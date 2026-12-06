@@ -1,6 +1,6 @@
 <script lang="ts">
+	import { openTask } from '#lib/task-sheet.ts';
 	// 已完成：按完成日期倒序分组展示全部已完成任务
-	import { goto } from '$app/navigation';
 	import { store } from '#lib/store.svelte.ts';
 
 	let tier = $state<number | 'all'>('all');
@@ -42,11 +42,11 @@
 	</header>
 
 	<div class="filters">
-		<button class="chip" class:on={tier === 'all'} onclick={() => (tier = 'all')}>全部 {tops.length}</button>
+		<button class="filter-chip" aria-pressed={tier === 'all'} onclick={() => (tier = 'all')}>全部 {tops.length}</button>
 		{#each [1, 2, 3, 4] as t}
-			<button class="chip" class:on={tier === t} onclick={() => (tier = t)}>T{t} {tops.filter((x) => x.tier === t).length}</button>
+			<button class="filter-chip" aria-pressed={tier === t} onclick={() => (tier = t)}>T{t} {tops.filter((x) => x.tier === t).length}</button>
 		{/each}
-		<button class="chip" class:on={tier === null} onclick={() => (tier = null as unknown as number)}>未分级</button>
+		<button class="filter-chip" aria-pressed={tier === null} onclick={() => (tier = null as unknown as number)}>未分级</button>
 	</div>
 
 	{#if showSearch}
@@ -66,7 +66,7 @@
 				<span class="pill">{items.length}</span>
 			</div>
 			{#each items as t (t.id)}
-				<button class="item" onclick={() => goto('/task/' + t.id)}>
+				<button class="item" onclick={() => openTask(t.id)}>
 					<span class="tick">✓</span>
 					{#if t.tier}<span class="pill">T{t.tier}</span>{/if}
 					<span class="tt">{t.title}</span>
@@ -82,15 +82,13 @@
 	.head { display: flex; align-items: center; padding: 2px 2px 0; }
 	.filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
 	.filters::-webkit-scrollbar { display: none; }
-	.chip { height: 32px; padding: 0 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); font-size: 13px; color: var(--muted); flex: none; }
-	.chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }
 	.search { height: 42px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); padding: 0 20px; font-size: 16px; outline: none; }
 	.search:focus { border-color: var(--pink); }
 	.head { display: flex; align-items: baseline; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 	.date { font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
 	.item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 42px; padding: 4px 0; text-align: left; border-bottom: 1px solid var(--line); }
 	.item:last-child { border-bottom: 0; }
-	.tick { width: 22px; height: 22px; border-radius: 50%; background: var(--pink); color: var(--ink); display: grid; place-items: center; font-size: 13px; flex: none; }
+	.tick { width: 22px; height: 22px; border-radius: 50%; background: var(--pink); color: var(--on-pink); display: grid; place-items: center; font-size: 13px; flex: none; }
 	.tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.subs, .at { flex: none; }
 	.empty { text-align: center; padding: 32px 20px; }

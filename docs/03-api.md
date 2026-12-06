@@ -133,10 +133,56 @@ GET /api/stats
 ### 8. 备份与恢复
 
 ```
-GET  /api/export                    → { version, exported_at, tasks: [...] }
-POST /api/import?dry_run=1          → { dry_run: true, incoming, current }   预览
+GET  /api/export                    → { version: 2, exported_at, tasks, time: { entries, tags, settings, categories } }
+POST /api/import?dry_run=1          → { dry_run: true, incoming, current, time_entries }
 POST /api/import                    → 整库替换，返回 { dry_run:false, imported, rev, tasks }
 ```
+
+v1 JSON 恢复任务并保留现有日迹。v2 在一个事务内恢复任务、日迹、人物与地点及日迹设置。预览会实际验证引用与时段冲突，然后回滚。预览中的 `time_entries: null` 表示旧版任务备份，`0` 表示新版备份中的日迹为空。
+
+### 9. 日迹与外部日程
+
+所有下列接口位于 `/api/time`，沿用 Candy 的会话或 Bearer Token。日迹使用业务日期及从当天零点算起的整数分钟，`unit_min` 只影响快录。每天的第 1440 分钟是结束边界。
+
+| 方法与路径 | 用途 |
+|---|---|
+| `GET /config` | 业务日期、分类列表、设置、人物和地点 |
+| `POST /categories`、`PUT /categories/:id`、`DELETE /categories/:id` | 新建、修改分类；删除自建分类或把内置分类恢复默认 |
+| `PUT /settings` | 保存 `unit_min`（5、10、15）、`sleep_start`、`sleep_end` |
+| `GET /entries?date=YYYY-MM-DD` | 按时间排列的当天记录，也可用 `from`、`to`（含首尾） |
+| `POST /entries` | 创建单条或数组，最多 500 项，整批提交或回滚 |
+| `PATCH /entries/:id`、`DELETE /entries/:id` | 编辑或删除 |
+| `POST /entries/:id/split` | 按当天绝对分钟 `split_at_min` 原子拆分，保留复盘内容 |
+| `POST /sleep/apply?date=YYYY-MM-DD` | 按设置只补所选日期内尚未记录的睡眠时段，可重复调用 |
+| `GET /suggestions?category_id=growth` | 该分类最多十个常用事件名 |
+| `POST /tags`、`PATCH /tags/:id` | 用 `kind`（person/place）、`name`、`description` 创建，同类同名复用。编辑名称和描述后，历史引用仍有效 |
+| `GET /stats?from=YYYY-MM-DD&to=YYYY-MM-DD` | 时间用途、按权重分摊的三原色分钟、达标天数、快乐与意义分布、人物和地点的评分均值 |
+
+分类对象为 `{ id, name, color, weights, bucket, titles, builtin, system, archived }`。`weights` 是成长、联结、身体三原色比例，和为 1 或全 0；`bucket` 是默认时间用途（`necessary`、`discretionary`、`sleep`、`stolen`）；`titles` 是最多 20 个常用事件。
+
+- 内置分类只能改 `name`、`color`、`bucket`、`titles`。改 `weights` 或设 `archived` 返回 400。`DELETE` 会恢复默认并返回 `{ category }`。
+- 自建分类 ID 形如 `c-xxxxxxxx`，最多 24 个，可设 `weights`、`archived`。已被记录引用时 `DELETE` 返回 409（`CATEGORY_IN_USE`），可改为停用。已有记录单独调整过三原色时，改为中性分类也会返回 409，可先在这些记录的复盘里恢复预设。
+- `skipped`（略过）是系统分类（`system: true`），用于标记忘记记或不想记的时段：占住时间线，但不计入 `/stats`。它不能修改或删除。
+- 写入记录时 `category_id` 必须是已有分类（含停用的），否则返回 400。
+- v2 JSON 备份含 `time.categories`（内置分类的修改与自建分类）。恢复时若提供该字段，先替换分类再写入日迹；旧备份没有该字段时保留现有分类。
+
+课表适配器负责将学校的循环规则、节次或日期例外展开为具体日期，再调用 `POST /api/time/entries`。例如下面这批数据只包含一节课。
+
+```json
+[
+  {
+    "date": "2026-12-07",
+    "start_min": 480,
+    "duration_min": 40,
+    "category_id": "growth",
+    "bucket": "necessary",
+    "title": "数学课",
+    "source_ref": "timetable:term-1:lesson-1"
+  }
+]
+```
+
+同一日期重复提交同一 `source_ref` 会返回已有记录，保留用户的修改。与已有时间块相交返回 HTTP 409（`TIME_OVERLAP`），整个批次回滚。跨午夜的新增记录自动分成两天。修改、拆分、删除可携带 `If-Match`（上次读取的 `updated_at`）以检测过期编辑。日迹写入独立于待办同步游标。
 
 ---
 
@@ -163,7 +209,7 @@ POST /api/import                    → 整库替换，返回 { dry_run:false, i
 | 403 | `CSRF` | 带 `Origin` 且与 Host 不一致（仅浏览器场景） |
 | 404 | `NOT_FOUND` | 任务或接口不存在 |
 | 409 | `CONSTRAINT` | 违反唯一/外键约束（如 `source_ref` 冲突） |
-| 413 | `TOO_LARGE` | 请求体超过 1 MB |
+| 413 | `TOO_LARGE` | 登录请求超过 10 KiB、备份导入超过 64 MiB 或普通 API 请求超过 1 MiB |
 | 429 | `TOO_MANY_REQUESTS` | 密码登录失败过多（Agent 用 Token 不受影响） |
 | 503 | `NOT_CONFIGURED` | 服务端未配置密码哈希 |
 

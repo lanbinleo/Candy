@@ -2,11 +2,19 @@
 	import { goto } from '$app/navigation';
 	import { api, errorText } from '#lib/api.ts';
 	import { store } from '#lib/store.svelte.ts';
+	import Preferences from '#lib/time/Preferences.svelte';
+	import Categories from '#lib/time/Categories.svelte';
+	import { loadConfig } from '#lib/time/cache.ts';
+	import { theme, setTheme, type ThemeMode } from '#lib/theme.svelte.ts';
+	const MODES: [ThemeMode, string][] = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
 
 	let msg = $state('');
 	let err = $state('');
 	let pending = $state<unknown>(null);
-	let preview = $state<{ incoming?: number; current?: number } | null>(null);
+	let preview = $state<{ incoming?: number; current?: number; time_entries?: number | null } | null>(null);
+	let initialConfig: ReturnType<typeof loadConfig> | undefined;
+	const loadInitialConfig = () => initialConfig ??= loadConfig();
+	let settingsVersion = $state(0);
 
 	async function exportJson() {
 		err = '';
@@ -43,6 +51,8 @@
 		if (!pending) return;
 		try {
 			const r = await api.importBackup(pending, false);
+			initialConfig = undefined;
+			settingsVersion++;
 			store.reset();
 			await store.sync();
 			msg = `已恢复 ${r.imported} 条任务`;
@@ -65,19 +75,30 @@
 
 <div class="stack page">
 	<header><h1 class="h1">设置</h1></header>
+	<section class="card appearance" aria-label="外观">
+		<div class="h2" style="margin:0">外观</div>
+		<div class="seg" role="group" aria-label="主题">
+			{#each MODES as [mode, label]}<button aria-pressed={theme.mode === mode} onclick={() => setTheme(mode)}>{label}</button>{/each}
+		</div>
+	</section>
+	{#key settingsVersion}
+		<Preferences {loadInitialConfig}/>
+		<Categories {loadInitialConfig}/>
+	{/key}
 
 	{#if msg}<div class="notice ok">{msg}</div>{/if}
 	{#if err}<div class="notice warn">{err}</div>{/if}
 
 	<div class="card stack">
 		<div class="h2" style="margin:0">数据</div>
-		<div class="label">导出完整备份（含已完成任务和时间戳）。导入会整库替换，先预览再确认。</div>
+		<div class="label">备份包含任务、日迹、复盘标签和日迹设置。导入前可预览替换范围。</div>
 		<div class="row wrap-row">
 			<button class="btn ghost sm" onclick={exportJson}>导出 JSON</button>
 			<label class="btn ghost sm">选择备份文件<input type="file" accept="application/json,.json" onchange={pick} hidden /></label>
 		</div>
 		{#if preview}
 			<div class="notice">将用 {preview.incoming} 条任务替换现有的 {preview.current} 条（未完成 + 已完成）。</div>
+			<div class="notice">{preview.time_entries == null ? '旧版备份只恢复任务，保留已有日迹。' : '同时替换全部日迹、标签和日迹设置，导入 ' + preview.time_entries + ' 段记录。'}</div>
 			<button class="btn pink sm" onclick={confirmImport}>确认替换</button>
 		{/if}
 	</div>
@@ -88,3 +109,7 @@
 		<button class="btn ghost sm" onclick={logout}>登出</button>
 	</div>
 </div>
+
+<style>
+	.appearance { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+</style>

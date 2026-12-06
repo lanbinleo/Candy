@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import TaskNode from '#lib/TaskNode.svelte';
-	import Toast from '#lib/Toast.svelte';
 	import type { Task } from '#lib/api.ts';
 	import { dayOf } from '#lib/stats.ts';
 	import { store } from '#lib/store.svelte.ts';
@@ -119,7 +118,6 @@
 	</button>
 {/snippet}
 
-<Toast />
 
 <style>
 	.head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 0; }
@@ -128,7 +126,7 @@
 	.quick { display: flex; gap: 8px; }
 	.quick input { flex: 1; min-width: 0; height: 46px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); padding: 0 16px; font-size: 16px; outline: none; }
 	.quick input:focus { border-color: var(--pink); }
-	.add-btn { width: 46px; height: 46px; border-radius: 50%; background: var(--pink); color: var(--ink); display: grid; place-items: center; flex: none; }
+	.add-btn { width: 46px; height: 46px; border-radius: 50%; background: var(--pink); color: var(--on-pink); display: grid; place-items: center; flex: none; }
 	.add-btn:disabled { opacity: .45; }
 	.empty { text-align: center; padding: 28px 12px; }
 	.section-fold { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 2px; text-align: left; }
@@ -136,6 +134,6 @@
 	.section-fold svg { margin-left: auto; color: var(--muted); transition: transform .18s; }
 	.section-fold svg.down { transform: rotate(90deg); }
 	.section-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-	[data-testid='today-done'] .section-count { padding: 2px 8px; border-radius: 999px; background: var(--pink-soft); color: #9e3f71; }
+	[data-testid='today-done'] .section-count { padding: 2px 8px; border-radius: 999px; background: var(--pink-soft); color: var(--pink-ink); }
 	.no-completions { margin: 4px 2px 8px; }
 </style>

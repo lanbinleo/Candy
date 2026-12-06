@@ -46,12 +46,13 @@ async function addSub(page: Page, parent: string, child: string) {
 	const mobile = (page.viewportSize()?.width ?? 1280) < 900;
 	if (mobile) {
 		await row.getByTestId('open-detail').click();
-		await expect(page).toHaveURL(/\/task\/.+/);
-		const input = page.getByPlaceholder('添加子任务…');
+		const sheet = page.getByRole('dialog', { name: '任务详情' });
+		const input = sheet.getByPlaceholder('添加子任务…');
 		await input.fill(child);
 		await input.press('Enter');
-		await page.getByRole('button', { name: '← 返回' }).click();
-		await expect(page.getByTestId('quick-add')).toBeVisible();
+		await expect(sheet.getByRole('button', { name: child })).toBeVisible();
+		await sheet.getByRole('button', { name: '关闭' }).click();
+		await expect(sheet).toHaveCount(0);
 	} else {
 		await row.getByTestId('add-sub').click();
 		const draft = page.getByTestId('draft');
@@ -196,16 +197,26 @@ test('详情页展示时间戳，并能改 Tier 与状态', async ({ page }) => 
 	await quickAdd(page, t);
 	await (await rowOf(page, t)).getByTestId('open-detail').click();
 
-	await expect(page).toHaveURL(/\/task\/.+/);
-	await expect(page.getByRole('heading', { name: t })).toBeVisible();
-	await expect(page.getByText('创建')).toBeVisible();
-	await expect(page.getByText('完成', { exact: true })).toBeVisible();
+	// 应用内打开是弹层，不离开清单；返回键先关弹层
+	const sheet = page.getByRole('dialog', { name: '任务详情' });
+	await expect(sheet.getByLabel('任务标题')).toHaveValue(t);
+	await expect(page).not.toHaveURL(/\/task\//);
+	await expect(sheet.getByText(/^创建 /)).toBeVisible();
 
-	await page.getByRole('button', { name: 'T3', exact: true }).click();
+	await sheet.getByRole('button', { name: 'T3', exact: true }).click();
 	await expect.poll(async () => (await findTask(page, t))?.tier).toBe(3);
 
-	await page.getByRole('button', { name: '进行中', exact: true }).click();
+	await sheet.getByRole('button', { name: '进行中', exact: true }).click();
 	await expect.poll(async () => (await findTask(page, t))?.status).toBe('doing');
+
+	await page.goBack();
+	await expect(sheet).toHaveCount(0);
+	await expect(page.getByTestId('quick-add')).toBeVisible();
+
+	// 直接打开链接仍是独立页面
+	const id = (await findTask(page, t))!.id;
+	await page.goto('/task/' + id);
+	await expect(page.getByLabel('任务标题')).toHaveValue(t);
 });
 
 test('离线时也能新建，恢复网络后同步到服务器', async ({ page, context }) => {

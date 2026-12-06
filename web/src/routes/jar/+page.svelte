@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { openTask } from '#lib/task-sheet.ts';
 	import { goto } from '$app/navigation';
 	import Jar from '#lib/Jar.svelte';
 	import Heatmap from '#lib/Heatmap.svelte';
@@ -29,7 +30,7 @@
 	</div>
 
 	<div class="card jarcard">
-		<Jar candies={s.candies} onclick={(id) => goto('/task/' + id)} />
+		<Jar candies={s.candies} onclick={(id) => openTask(id)} />
 		<div class="legend row wrap-row">
 			{#each ['1', '2', '3', '4'] as k}
 				<span class="label"><i style="background:{COLORS[k]}"></i>T{k} · {s.by_tier[k]}</span>
@@ -52,7 +53,7 @@
 		</div>
 		{#if timeline.length}
 			{#each timeline.slice(0, 30) as t (t.id)}
-				<button class="line" class:sub={t.parent_id} onclick={() => goto('/task/' + t.id)}>
+				<button class="line" class:sub={t.parent_id} onclick={() => openTask(t.id)}>
 					<span class="time label">{fmt(t.completed_at)}</span>
 					{#if !t.parent_id && t.tier}<span class="pill">T{t.tier}</span>{/if}
 					<span class="tt">{t.title}</span>

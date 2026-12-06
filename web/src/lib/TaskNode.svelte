@@ -1,6 +1,6 @@
 <script lang="ts">
+	import { openTask } from '#lib/task-sheet.ts';
 	// 递归任务行：层数不限；顶层打勾 = 整块进糖果罐（带撤销），子项打勾只勾自己
-	import { goto } from '$app/navigation';
 	import TaskNode from './TaskNode.svelte';
 	import Draft from './Draft.svelte';
 	import { sortHandle } from './task-sort.ts';
@@ -105,7 +105,7 @@
 				<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3" r="1.25"/><circle cx="10.5" cy="3" r="1.25"/><circle cx="5.5" cy="8" r="1.25"/><circle cx="10.5" cy="8" r="1.25"/><circle cx="5.5" cy="13" r="1.25"/><circle cx="10.5" cy="13" r="1.25"/></svg>
 			</button>
 		{/if}
-		<button class="icon-btn open" class:always={!!completed} data-testid="open-detail" onclick={() => goto('/task/' + id)} aria-label="查看详情">
+		<button class="icon-btn open" class:always={!!completed} data-testid="open-detail" onclick={() => openTask(id)} aria-label="查看详情">
 			<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg>
 		</button>
 	</div>
@@ -158,7 +158,7 @@
 		.row { min-height: 44px; }
 		.add { display: none; }
 	}
-	.ring { width: var(--task-ring); height: var(--task-ring); border-radius: 50%; border: 2px solid #c9cdd2; display: grid; place-items: center; color: var(--ink); transition: background-color .2s, border-color .2s, transform .15s; }
+	.ring { width: var(--task-ring); height: var(--task-ring); border-radius: 50%; border: 2px solid var(--ring); display: grid; place-items: center; color: var(--on-pink); transition: background-color .2s, border-color .2s, transform .15s; }
 	.chk:active .ring { transform: scale(.85); }
 	.chk:hover .ring { border-color: var(--pink); }
 	.chk.on .ring { background: var(--pink); border-color: var(--pink); }
@@ -167,6 +167,10 @@
 	.row[data-tier='2'] { --tier-fill: #fff0dc; --tier-accent: #f8d9af; --tier-ink: #825019; }
 	.row[data-tier='3'] { --tier-fill: #e8f5e3; --tier-accent: #cde8c3; --tier-ink: #37682b; }
 	.row[data-tier='4'] { --tier-fill: #e7f1ff; --tier-accent: #c7def8; --tier-ink: #2f5d85; }
+	:global([data-theme='dark']) .row[data-tier='1'] { --tier-fill: #34222c; --tier-accent: #5a3448; --tier-ink: #f6bcd8; }
+	:global([data-theme='dark']) .row[data-tier='2'] { --tier-fill: #33291d; --tier-accent: #5a4326; --tier-ink: #f2cd98; }
+	:global([data-theme='dark']) .row[data-tier='3'] { --tier-fill: #20301e; --tier-accent: #35502f; --tier-ink: #b7dfa9; }
+	:global([data-theme='dark']) .row[data-tier='4'] { --tier-fill: #1d2a39; --tier-accent: #2f4560; --tier-ink: #aecdf0; }
 	input { width: 100%; min-width: 0; height: 44px; border: 0; background: transparent; font-size: 17px; outline: none; }
 	.completed-title { padding: 6px 2px; overflow-wrap: anywhere; }
 	.done input { color: var(--muted); text-decoration: line-through; }

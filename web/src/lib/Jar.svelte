@@ -30,28 +30,40 @@
 	/** 缓存键：糖果集合变了就不复用旧摆位 */
 	const keyOf = () => alive.map((c) => c.id + ':' + Math.round(radius(c.subs))).join(',');
 
+	// 罐子的玻璃、描边、悬停色跟随日夜间主题（取自 app.css 的 CSS 变量）
+	const ink = { glass: '#f7f8f9', line: '#e8eaed', lid: '#ffb3d9', hover: '#1d1f22' };
+	function readInk() {
+		const css = getComputedStyle(document.documentElement);
+		const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+		ink.glass = v('--jar-glass', ink.glass);
+		ink.line = v('--jar-line', ink.line);
+		ink.lid = v('--pink', ink.lid);
+		ink.hover = v('--ink', ink.hover);
+	}
+
 	function drawJar(ctx: CanvasRenderingContext2D) {
 		const { body, neck, lid } = geo;
 		ctx.beginPath();
 		ctx.roundRect(body.x, body.y, body.w, body.h, [4, 4, body.r, body.r]);
-		ctx.fillStyle = '#f7f8f9';
+		ctx.fillStyle = ink.glass;
 		ctx.fill();
-		ctx.strokeStyle = '#e8eaed';
+		ctx.strokeStyle = ink.line;
 		ctx.lineWidth = 3;
 		ctx.stroke();
 		ctx.beginPath();
 		ctx.roundRect(neck.x, neck.y, neck.w, neck.h, 3);
-		ctx.fillStyle = '#f7f8f9';
+		ctx.fillStyle = ink.glass;
 		ctx.fill();
 		ctx.stroke();
 		ctx.beginPath();
 		ctx.roundRect(lid.x, lid.y, lid.w, lid.h, 7);
-		ctx.fillStyle = '#ffb3d9';
+		ctx.fillStyle = ink.lid;
 		ctx.fill();
 	}
 
 	onMount(() => {
 		const ctx = canvas.getContext('2d', { alpha: true })!;
+		readInk();
 		const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 		const dpr = Math.min(window.devicePixelRatio || 1, 2);
 		let cssW = 280;
@@ -96,13 +108,13 @@
 				const c = bodies.get(b.id);
 				ctx.beginPath();
 				ctx.arc(b.position.x, b.position.y, (b as Matter.Body & { circleRadius: number }).circleRadius, 0, Math.PI * 2);
-				ctx.fillStyle = hovered && c?.id === hovered ? '#1d1f22' : (COLORS[c?.tier ? String(c.tier) : 'other'] ?? COLORS.other);
+				ctx.fillStyle = hovered && c?.id === hovered ? ink.hover : (COLORS[c?.tier ? String(c.tier) : 'other'] ?? COLORS.other);
 				ctx.fill();
 			}
 			ctx.restore();
 			ctx.beginPath();
 			ctx.roundRect(body.x, body.y, body.w, body.h, [4, 4, body.r, body.r]);
-			ctx.strokeStyle = '#e8eaed';
+			ctx.strokeStyle = ink.line;
 			ctx.lineWidth = 3;
 			ctx.stroke();
 		};
@@ -221,12 +233,16 @@
 			paint();
 		});
 		ro.observe(canvas);
+		// 切换主题后重画一次（模拟已停时也要更新颜色）
+		const themeWatch = new MutationObserver(() => { readInk(); paint(); });
+		themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
 		return () => {
 			stopped = true;
 			cancelAnimationFrame(raf);
 			io.disconnect();
 			ro.disconnect();
+			themeWatch.disconnect();
 			document.removeEventListener('visibilitychange', onVis);
 			canvas.removeEventListener('pointermove', onMove);
 			canvas.removeEventListener('pointerleave', onLeave);

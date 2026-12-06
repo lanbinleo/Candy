@@ -1,6 +1,7 @@
 // 构建后生成 Service Worker 的预缓存清单：把全部路由 chunk 与图标列进去，
 // 这样离线时切到任何页面都不需要再联网取 JS。
-import { readdir, writeFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,7 +14,8 @@ const FIXED = new Set([
 	'/icon-180.png',
 	'/icon-32.png',
 	'/icon-512.png',
-	'/robots.txt'
+	'/robots.txt',
+	'/theme-init.js'
 ]);
 
 const files = [];
@@ -30,5 +32,12 @@ async function walk(dir) {
 }
 
 await walk(root);
-await writeFile(join(root, 'sw-manifest.json'), JSON.stringify({ files }));
+files.sort();
+// Updating a route chunk must also trigger a worker update for offline clients.
+const worker = await readFile(new URL('../static/sw.js', import.meta.url), 'utf8');
+const hash = createHash('sha256').update(worker);
+for (const file of files) hash.update(file).update(await readFile(join(root, file)));
+const version = hash.digest('hex').slice(0, 16);
+await writeFile(join(root, 'sw.js'), worker.replace('__BUILD_ID__', version));
+await writeFile(join(root, 'sw-manifest.json'), JSON.stringify({ build: version, files }));
 console.log(`[sw] 预缓存清单：${files.length} 个文件`);

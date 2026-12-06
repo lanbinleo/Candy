@@ -1,5 +1,6 @@
 // 后端客户端（接口见 docs/01-prd.md）
 import { goto } from '$app/navigation';
+import { invalidateJournal } from './time/storage.ts';
 
 export type Status = 'todo' | 'doing' | 'done' | 'cancelled' | 'delayed';
 export type Flag = 'important' | 'star' | null;
@@ -44,14 +45,15 @@ export class ApiError extends Error {
 	constructor(public status: number, public code: string, message: string) { super(message); }
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function req<T>(method: string, path: string, body?: unknown, expected?: string): Promise<T> {
 	const res = await fetch('/api' + path, {
 		method,
 		credentials: 'same-origin',
-		headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+		headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(expected ? { 'If-Match':expected } : {}) },
 		body: body === undefined ? undefined : JSON.stringify(body)
 	}).catch(() => { throw new ApiError(0, 'NETWORK', '连不上服务器，检查网络后重试'); });
 	if (!res.ok) {
+		if (res.status === 401 && path !== '/auth/login') invalidateJournal({ type:'logout' });
 		const j = await res.json().catch(() => null);
 		throw new ApiError(res.status, j?.error?.code ?? 'HTTP', j?.error?.message ?? res.statusText);
 	}
@@ -60,14 +62,18 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 
 export const api = {
 	login: (password: string) => req<void>('POST', '/auth/login', { password }),
-	logout: () => req<void>('POST', '/auth/logout'),
+	logout: () => req<void>('POST', '/auth/logout').finally(() => invalidateJournal({ type:'logout' })),
 	me: () => req<void>('GET', '/auth/me'),
 	pull: (since: number) => req<SyncResult>('GET', '/sync?since=' + since),
 	push: (since: number, changes: Change[]) => req<SyncResult>('POST', '/sync', { since, changes }),
 	stats: () => req<Stats>('GET', '/stats'),
 	exportBackup: () => req<unknown>('GET', '/export'),
 	importBackup: (b: unknown, dry: boolean) =>
-		req<{ dry_run: boolean; incoming?: number; current?: number; imported?: number }>('POST', '/import' + (dry ? '?dry_run=1' : ''), b)
+		req<{ dry_run: boolean; incoming?: number; current?: number; imported?: number; time_entries?: number | null }>('POST', '/import' + (dry ? '?dry_run=1' : ''), b)
+			.then((result) => {
+				if (!dry) invalidateJournal({ type:'reset' });
+				return result;
+			})
 };
 
 /** 统一错误文案；401 回登录页 */
