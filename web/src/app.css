@@ -161,6 +161,8 @@ html:has(dialog[open]) { overflow: hidden; }
 ::-webkit-scrollbar-thumb { background: var(--ring); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
 
 .grid2 > *, .stack > *, .card { min-width: 0; }
+/* 深层任务仍需给标题、勾选框和行末按钮留出空间。 */
+.task-level { --level-indent: clamp(0px, var(--indent) * var(--d), 100% - 14rem); }
 .icon-btn { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--soft); flex: none; color: var(--muted); }
 .icon-btn:active { background: var(--line); }
 .hit { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }

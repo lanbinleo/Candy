@@ -46,7 +46,7 @@ test('日迹连录、睡眠、复盘标签和原子拆分',async({page},info)=>{
 	await expect(page.getByRole('heading',{name:'日迹',exact:true})).toBeVisible();
 	await page.getByLabel('记录日期').fill(date);
 	await expect(page.getByRole('button',{name:/08:00 08:20 阅读/})).toBeVisible();
-	expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+	expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBe(true);
 });
 
 test('空段补齐、待办关联和切换颗粒度',async({page},info)=>{
@@ -56,7 +56,8 @@ test('空段补齐、待办关联和切换颗粒度',async({page},info)=>{
 	await page.getByTestId('login-submit').click();
 	await expect(page.getByTestId('quick-add')).toBeVisible();
 	const title='复习笔记-'+info.project.name;
-	const task=await (await page.request.post('/api/tasks',{data:{title,status:'doing'}})).json();
+	const parent=await (await page.request.post('/api/tasks',{data:{title:'复习项目-'+info.project.name}})).json();
+	const task=await (await page.request.post('/api/tasks',{data:{title,status:'delayed',parent_id:parent.id}})).json();
 	await page.request.post('/api/time/entries',{data:[
 		{date,start_min:0,duration_min:40,title:'早餐',category_id:'maintenance'},
 		{date,start_min:60,duration_min:40,title:'散步',category_id:'body'}
@@ -71,12 +72,29 @@ test('空段补齐、待办关联和切换颗粒度',async({page},info)=>{
 	const sheet=page.getByRole('dialog');
 	await sheet.getByRole('button',{name:'30 分钟',exact:true}).click();
 	await sheet.getByRole('button',{name:/思维 \/ 成长/}).click();
-	await sheet.getByRole('button',{name:title,exact:true}).click();
+	await sheet.getByRole('button',{name:'关联任务',exact:true}).click();
+	await sheet.getByRole('searchbox',{name:'搜索任务'}).fill(parent.title);
+	await sheet.getByRole('button',{name:new RegExp(title)}).click();
+	await expect(sheet.getByLabel('事件名')).toHaveValue(title);
+	await sheet.getByLabel('事件名').fill('复习了第三章');
+	await sheet.getByRole('button',{name:'下一步',exact:true}).click();
 	await sheet.getByRole('button',{name:'跳过评分，保存'}).click();
 	await expect(sheet.getByLabel('开始时间')).toHaveValue('02:10');
 	await sheet.getByRole('button',{name:'关闭'}).click();
 	const rows=await (await page.request.get('/api/time/entries?date='+date)).json();
-	expect(rows.at(-1)).toMatchObject({duration_min:30,happiness:null,task_id:task.id});
+	expect(rows.at(-1)).toMatchObject({duration_min:30,happiness:null,title:'复习了第三章',task_id:task.id});
+	await page.getByRole('button',{name:/复习了第三章/}).click();
+	const review=page.getByRole('dialog',{name:'时间块复盘'});
+	await review.getByRole('button',{name:title,exact:true}).click();
+	const linked=page.getByRole('dialog',{name:'子任务详情'});
+	await expect(linked.getByLabel('任务标题')).toHaveValue(title);
+	await linked.getByRole('button',{name:'关闭',exact:true}).click();
+	await review.getByRole('button',{name:'更换关联任务'}).click();
+	await review.getByRole('searchbox',{name:'搜索任务'}).fill(parent.title);
+	await review.getByRole('button',{name:new RegExp('^'+parent.title+' 待办$')}).click();
+	await expect(review.getByLabel('事件名')).toHaveValue('复习了第三章');
+	await review.getByRole('button',{name:'保存复盘'}).click();
+	await expect.poll(async () => (await (await page.request.get('/api/time/entries?date='+date)).json()).at(-1).task_id).toBe(parent.id);
 	await page.getByRole('link',{name:'设置',exact:true}).first().click();
 	await page.getByLabel('每份时长').selectOption('15');
 	await page.getByRole('button',{name:'保存日迹设置'}).click();

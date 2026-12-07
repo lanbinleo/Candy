@@ -14,7 +14,8 @@ export const prefsSchema = z.strictObject({
 }).refine((p) => p.sleep_start !== p.sleep_end, '睡眠起止时间不能相同');
 const id = z.string().min(1).max(64).regex(/^[\w-]+$/);
 export const tagSchema = z.strictObject({
-	id, kind: z.enum(['person','place']), name: z.string().trim().min(1).max(80), description: z.string().max(500)
+	id, kind: z.enum(['person','place']), name: z.string().trim().min(1).max(80), description: z.string().max(500),
+	archived: z.boolean().default(false)
 });
 export const entryFields = z.strictObject({
 	date: day, start_min: minute, duration_min: z.number().int().min(1).max(1440),
@@ -67,5 +68,15 @@ export function migrateTime(db: DatabaseSync) {
 		`);
 		version = 2;
 	}
-	if (version !== 2) throw new Error('无法打开更新版本的日迹数据库');
+	if (version === 2) {
+		db.exec(`
+			ALTER TABLE time_entry ADD COLUMN task_id TEXT;
+			UPDATE time_entry SET task_id = json_extract(data, '$.task_id'), data = json_remove(data, '$.task_id')
+			WHERE json_type(data, '$.task_id') IS NOT NULL;
+			ALTER TABLE time_tag ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1));
+			UPDATE meta SET value=3 WHERE key='time_schema';
+		`);
+		version = 3;
+	}
+	if (version !== 3) throw new Error('无法打开更新版本的日迹数据库');
 }

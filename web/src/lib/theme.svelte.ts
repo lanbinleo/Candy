@@ -1,8 +1,7 @@
 // 日夜间主题：跟随系统 / 浅色 / 深色。选择存在 localStorage；
-// app.html 里有一段同样逻辑的内联脚本在首屏前设置 data-theme，避免先白后黑的闪烁。
+// theme-init.js 在首屏前应用同一偏好，并将 data-theme 同步给浏览器和 PWA。
 export type ThemeMode = 'system' | 'light' | 'dark';
 const KEY = 'candy-theme';
-const BG = { light: '#eef0f2', dark: '#121315' };
 
 const media = typeof matchMedia === 'undefined' ? null : matchMedia('(prefers-color-scheme: dark)');
 const stored = (): ThemeMode => {
@@ -24,7 +23,6 @@ function apply(animate: boolean) {
 		setTimeout(() => root.classList.remove('theme-fade'), 320);
 	}
 	root.dataset.theme = dark ? 'dark' : 'light';
-	document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? BG.dark : BG.light);
 }
 
 export function setTheme(mode: ThemeMode) {

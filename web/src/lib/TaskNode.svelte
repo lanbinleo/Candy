@@ -67,7 +67,7 @@
 </script>
 
 {#if t && !t.deleted_at}
-<div class="task" class:top-level={depth === 0} data-sort-id={completed ? undefined : id} style="--d:{depth}">
+<div class="task task-level" class:top-level={depth === 0} data-sort-id={completed ? undefined : id} style="--d:{depth}">
 	<div class="row" class:capsule={depth === 0} data-id={completed ? undefined : id} data-tier={isTop ? t.tier : null} class:done>
 		<!-- 折叠槽位常驻：没有子项时也占位，保证所有标题左对齐 -->
 		{#if kids.length}
@@ -115,7 +115,7 @@
 	{/if}
 
 	{#if !completed && isTop && !done && allKidsDone && !hidden && ui.draft?.parent !== id}
-		<div class="hint" data-hint-for={id} style="margin-left:calc(var(--indent) * {depth} + var(--lead))">子项都完成了 · <button onclick={check}>整体打勾？</button></div>
+		<div class="hint" data-hint-for={id}>子项都完成了 · <button onclick={check}>整体打勾？</button></div>
 	{/if}
 
 	{#if !hidden && kids.length}
@@ -137,14 +137,14 @@
 {/if}
 
 <style>
-	.row { display: flex; align-items: center; gap: var(--task-gap); min-height: 48px; padding-left: calc(var(--task-inset) + var(--indent) * var(--d)); }
+	.row { display: flex; align-items: center; gap: var(--task-gap); min-height: 48px; padding-left: calc(var(--task-inset) + var(--level-indent)); }
 	.task { position: relative; transition: opacity .15s ease-out; }
 	.task.top-level { padding-block: 3px; }
 	.capsule { border-radius: 999px; background: var(--tier-fill, var(--soft)); padding-right: var(--task-inset); }
 	.capsule input, .capsule .completed-title { font-weight: 500; }
 	.capsule:has(input:focus-visible) { outline: 2px solid var(--tier-accent, var(--line)); outline-offset: -2px; }
 	.task:global([data-dragging]) { opacity: .4; }
-	.task:global([data-drop])::after { content: ''; position: absolute; z-index: 1; inset-inline: min(calc(var(--indent) * var(--d) + var(--lead)), 80%) 0; height: 3px; border-radius: 2px; background: var(--pink-ink); pointer-events: none; }
+	.task:global([data-drop])::after { content: ''; position: absolute; z-index: 1; inset-inline: calc(var(--level-indent) + var(--lead)) 0; height: 3px; border-radius: 2px; background: var(--pink-ink); pointer-events: none; }
 	.task:global([data-drop='before'])::after { top: -1px; }
 	.task:global([data-drop='after'])::after { bottom: -1px; }
 	.chk { width: var(--task-check); height: 44px; min-width: 0; display: grid; place-items: center; flex: none; padding: 0; }
@@ -189,6 +189,6 @@
 		.grip { width: 36px; }
 		input { font-size: 16px; }
 	}
-	.hint { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+	.hint { font-size: 13px; color: var(--muted); margin: 0 0 4px calc(var(--level-indent) + var(--lead)); }
 	.hint button { color: var(--pink-ink); font-weight: 500; text-decoration: underline; }
 </style>

@@ -31,7 +31,7 @@ test('离线重开已看过的日期、切到未缓存日期、恢复连接后�
 	await context.setOffline(true);
 	await page.reload();
 	await expect(page.getByText('缓存的阅读',{exact:true})).toBeVisible();
-	await expect(page.getByRole('button',{name:/记一段/})).toBeDisabled();
+	await expect(page.getByRole('button',{name:/记一段/})).toBeEnabled();
 	await page.getByLabel('记录日期').fill(missing);
 	await expect(page.getByText('缓存的阅读',{exact:true})).toHaveCount(0);
 	await expect(page.getByText(/缓存/).first()).toBeVisible();

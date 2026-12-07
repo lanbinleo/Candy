@@ -124,12 +124,62 @@ it('categories: edit built-ins, create custom ones, protect used ones, and survi
 
 it('upgrades a v1 journal database in place',async()=>{
 	const {db}=api();
-	db.exec("DROP TABLE time_category; UPDATE meta SET value=1 WHERE key='time_schema'");
+	db.exec(`
+		DROP TABLE time_category;
+		ALTER TABLE time_entry DROP COLUMN task_id;
+		ALTER TABLE time_tag DROP COLUMN archived;
+		UPDATE meta SET value=1 WHERE key='time_schema';
+	`);
 	const { migrateTime } = await import('../src/time/model.ts');
 	migrateTime(db);
-	expect(db.prepare("SELECT value FROM meta WHERE key='time_schema'").get()!.value).toBe(2);
+	expect(db.prepare("SELECT value FROM meta WHERE key='time_schema'").get()!.value).toBe(3);
 	expect(db.prepare('SELECT COUNT(*) AS n FROM time_category').get()!.n).toBe(0);
 	migrateTime(db);
+});
+
+it('migrates existing task IDs and keeps links independent of titles and backups', async () => {
+	const { db, request } = api();
+	db.exec(`
+		ALTER TABLE time_entry DROP COLUMN task_id;
+		ALTER TABLE time_tag DROP COLUMN archived;
+		UPDATE meta SET value=2 WHERE key='time_schema';
+	`);
+	const { migrateTime, entryFields } = await import('../src/time/model.ts');
+	const { date, start_min, duration_min, source_ref, ...data } = entryFields.parse({ ...block, task_id: 'old-task' });
+	const stamp = '2026-12-06T00:00:00.000Z';
+	const insert = db.prepare('INSERT INTO time_entry(id,date,start_min,duration_min,source_ref,data) VALUES(?,?,?,?,?,?)');
+	insert.run('linked', date, start_min, duration_min, source_ref, JSON.stringify({ ...data, created_at: stamp, updated_at: stamp }));
+	insert.run('unlinked', date, start_min + duration_min, duration_min, null, JSON.stringify({ ...data, task_id: undefined, created_at: stamp, updated_at: stamp }));
+	migrateTime(db);
+	expect(await read<Entry[]>(request('GET', '/time/entries?date=' + date))).toMatchObject([
+		{ id: 'linked', title: block.title, task_id: 'old-task', updated_at: stamp },
+		{ id: 'unlinked', title: block.title, task_id: null }
+	]);
+	const renamed = await read<Entry>(request('PATCH', '/time/entries/linked', { title: '独立标题' }));
+	expect(renamed).toMatchObject({ title: '独立标题', task_id: 'old-task' });
+	const backup = await read<Backup>(request('GET', '/export'));
+	const fresh = api();
+	expect((await fresh.request('POST', '/import', backup)).status).toBe(200);
+	expect((await read<Backup>(fresh.request('GET', '/export'))).time.entries).toEqual(backup.time.entries);
+	expect(await read<Entry>(request('PATCH', '/time/entries/linked', { task_id: null }))).toMatchObject({ title: '独立标题', task_id: null });
+});
+
+it('counts saved tag usage and retains references when archiving or restoring tags', async () => {
+	const { request } = api();
+	const person = await read<Tag>(request('POST', '/time/tags', { kind: 'person', name: '伙伴', description: '' }));
+	const place = await read<Tag>(request('POST', '/time/tags', { kind: 'place', name: '书店', description: '' }));
+	const [entry] = await read<Entry[]>(request('POST', '/time/entries', { ...block, people: [person.id], location: place.id }));
+	await read<Entry[]>(request('POST', '/time/entries', { ...block, start_min: 600, people: [person.id] }));
+	expect((await read<{ tag_usage: Record<string, number> }>(request('GET', '/time/config'))).tag_usage).toEqual({ [person.id]: 2, [place.id]: 1 });
+	expect((await request('PATCH', '/time/tags/' + person.id, { name: person.name, description: '', archived: true })).status).toBe(204);
+	expect((await request('POST', '/time/tags', { kind: person.kind, name: person.name, description: '' })).status).toBe(409);
+	expect(await read<Entry>(request('PATCH', '/time/entries/' + entry.id, { note: '仍可编辑' }))).toMatchObject({ people: [person.id] });
+	const backup = await read<Backup>(request('GET', '/export'));
+	const fresh = api();
+	expect((await fresh.request('POST', '/import', backup)).status).toBe(200);
+	expect((await read<{ tags: Tag[] }>(fresh.request('GET', '/time/config'))).tags).toContainEqual({ ...person, archived: true });
+	expect((await fresh.request('PATCH', '/time/tags/' + person.id, { name: person.name, description: '', archived: false })).status).toBe(204);
+	expect((await read<{ tags: Tag[] }>(fresh.request('GET', '/time/config'))).tags).toContainEqual(person);
 });
 
 it('preserves entry-level mixes when editing or restoring categories', async () => {

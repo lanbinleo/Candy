@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import { errorText } from '#lib/api.ts';
-	import { store } from '#lib/store.svelte.ts';
-	import { dayOf } from '#lib/stats.ts';
+	import { outbox } from './outbox.svelte.ts';
 	import { clock, minute, duration, time, type Config, type Slot, type Entry } from './client.ts';
+	import TaskLink from './TaskLink.svelte';
 	let { config, date, slot, saved, skip, offline = false, busy = $bindable(false) }: {
 		config: Config; date: string; slot: Slot; saved: (newEntries: Entry[]) => void; skip: (start: number, end: number) => void; offline?: boolean; busy?: boolean;
 	} = $props();
@@ -16,6 +16,7 @@
 	let typed = '';
 	let step = $state(0), categoryIndex = $state(0), title = $state(''), task = $state<string | null>(null);
 	let score = $state<number | null>(null), err = $state('');
+	let submitted = false;
 	let history = $state<string[] | null>(null);
 	let input = $state<HTMLInputElement>();
 	let preview: HTMLDivElement;
@@ -32,7 +33,6 @@
 	const palette = $derived(config.categories.filter((c) => !c.system && !c.archived));
 	const cat = $derived(palette[categoryIndex] ?? palette[0]);
 	const suggestions = $derived([...new Set([...(history ?? []), ...cat.titles])].slice(0, 10));
-	const tasks = $derived(store.live.filter((t) => t.status === 'doing' || (t.status === 'done' && t.completed_at && dayOf(t.completed_at) === date)).slice(0, 10));
 
 	// 「到现在」：补记刚结束的这段最常用
 	const now = $derived.by(() => {
@@ -68,7 +68,6 @@
 	}
 	async function choose(i: number) {
 		const request = ++choiceRequest;
-		if (i !== categoryIndex) { title = ''; task = null; }
 		categoryIndex = i; history = null; goStep(2);
 		// 先冻结候选再显示可点的选项：迟到的历史不能在手指按下和松开之间换掉选项
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -79,15 +78,17 @@
 		clearTimeout(timer);
 		if (request === choiceRequest) history = names;
 	}
-	function named(name: string, id: string | null = null) { if (name.trim()) { title = name.trim(); task = id; goStep(3); } }
-	async function save(value: number | null) {
-		if (busy || offline) return;
+	function named(name: string) { if (name.trim()) { title = name.trim(); goStep(3); } }
+	function save(value: number | null) {
+		if (busy || submitted || !valid) return;
 		busy = true; err = '';
 		try {
-			const result = await time.add({ date, start_min: begin, duration_min: length, category_id: cat.id, title, task_id: task, happiness: value, source_ref: key,
-				bucket: cat.id === 'maintenance' && title === '睡眠' ? 'sleep' : cat.id === 'growth' && title === '上课' ? 'necessary' : null });
-			await saved(result);
-		} catch (e) { err = errorText(e); } finally { busy = false; }
+			const result = outbox.add({ date, start_min: begin, duration_min: length, category_id: cat.id, title, task_id: task, happiness: value,
+				bucket: cat.id === 'maintenance' && title === '睡眠' ? 'sleep' : cat.id === 'growth' && title === '上课' ? 'necessary' : null }, key);
+			submitted = true;
+			saved(result);
+			busy = false;
+		} catch (e) { err = errorText(e); busy = false; submitted = false; }
 	}
 	function keyboard(e: KeyboardEvent) {
 		if (busy || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.key === 'Tab' || e.key === 'Escape') return;
@@ -123,7 +124,7 @@
 		<span>{start}{endText ? ' → ' + endText : ''}{finish >= 1440 ? ' 次日' : ''}</span>
 		<small>{length ? duration(length) : '选择时长'}{step >= 1 ? ' · ' + cat.name : ''}</small>
 	</div>
-	{#if offline}<div class="notice" role="status">已离线，可以继续填写，联网后再保存。</div>{/if}
+	{#if offline}<div class="notice" role="status">已离线，记录将保存在本机，联网后自动上传。</div>{/if}
 	{#key step}<div class="step-body">
 	{#if step === 0}
 		<div class="times">
@@ -133,7 +134,7 @@
 		<div class="chips">{#each chips as c (c.label)}<button class:selected={length === c.minutes} onclick={() => pick(c.minutes)}>{c.label}</button>{/each}</div>
 		{#if fine}<small class="tip">也可以直接敲分钟数，回车继续</small>{/if}
 		<div class="sheet-foot">
-			<button class="btn ghost sm" title="忘了记或不想记：占住这段，但不计入统计" disabled={busy || offline || !(begin >= slot.start && begin < slot.end) || (length > 0 && !valid)}
+			<button class="btn ghost sm" title="忘了记或不想记：占住这段，但不计入统计" disabled={busy || !(begin >= slot.start && begin < slot.end) || (length > 0 && !valid)}
 				onclick={() => skip(begin, length ? finish : slot.end)}>略过{length ? '这段' : '到 ' + clock(slot.end)}</button>
 			<button class="btn sm grow" disabled={!valid} onclick={next}>下一步</button>
 		</div>
@@ -146,19 +147,19 @@
 		</form>
 		{#if history !== null}
 			<div class="chips">{#each suggestions as name (name)}<button onclick={() => named(name)}>{name}</button>{/each}</div>
-			{#if tasks.length}<small>关联待办</small><div class="chips">{#each tasks as t (t.id)}<button class="task" onclick={() => named(t.title, t.id)}>{t.title}</button>{/each}</div>{/if}
 		{:else}<small role="status">正在读取常用事件…</small>{/if}
+		<TaskLink value={task} change={linked => { task = linked?.id ?? null; if (linked && !title.trim()) title = linked.title; }}/>
 	{:else}
 		<strong class="named">{title}</strong><small>这段时间有多快乐？点一下就保存</small>
-		<div class="scores">{#each Array.from({ length: 10 }, (_, i) => i + 1) as n}<button disabled={busy || offline} class:selected={score === n} onclick={() => save(n)}>{n}</button>{/each}</div>
-		<div class="sheet-foot"><button class="btn ghost sm block" disabled={busy || offline} onclick={() => save(score)}>{score === null ? '跳过评分，保存' : '保存 ' + score + ' 分'}</button></div>
+		<div class="scores">{#each Array.from({ length: 10 }, (_, i) => i + 1) as n}<button disabled={busy} class:selected={score === n} onclick={() => save(n)}>{n}</button>{/each}</div>
+		<div class="sheet-foot"><button class="btn ghost sm block" disabled={busy} onclick={() => save(score)}>{score === null ? '跳过评分，保存' : '保存 ' + score + ' 分'}</button></div>
 	{/if}
 	</div>{/key}
 	{#if err}<div role="alert" class="notice warn">{err}</div>{/if}
 </div>
 <style>
 	.capture { min-height: min(330px, 60dvh); display: flex; flex-direction: column; gap: 14px; }
-	.step-body { display: grid; align-content: start; gap: 12px; }
+	.step-body { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; }
 	@media (prefers-reduced-motion: no-preference) { .step-body { animation: rise var(--dur) var(--ease) both; } }
 	.steps, .chips, form { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 	.steps { background: var(--soft); border-radius: 999px; gap: 0; padding: 3px; flex-wrap: nowrap; }
@@ -172,8 +173,8 @@
 	.tip { margin-top: -4px; }
 	.grow { flex: 1; }
 	.named { font-weight: 500; font-size: 17px; overflow-wrap: anywhere; margin-bottom: -6px; }
-	.times { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-	label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+	.times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+	label { display: grid; min-width: 0; gap: 4px; font-size: 13px; color: var(--muted); }
 	input { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-sm); min-height: 44px; background: var(--soft); padding: 5px 12px; font-size: 16px; color: var(--ink); outline: none; }
 	input:focus { border-color: var(--ink); background: var(--card); }
 	form input { flex: 1; }
@@ -181,11 +182,10 @@
 	.scores { grid-template-columns: repeat(5, 1fr); } .palette { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	.scores button, .chips button, .palette button { min-height: 44px; background: var(--soft); border-radius: var(--r-sm); border: 1px solid var(--line); transition: border-color var(--dur-fast), background-color var(--dur-fast); }
 	.chips button, .scores button { border-radius: 999px; } .chips button { padding: 4px 14px; max-width: 100%; overflow-wrap: anywhere; font-size: 14px; }
-	.chips .task { background: var(--pink-soft); border-color: var(--pink-line); }
 	.palette .selected, .scores .selected, .chips .selected { border-color: var(--ink); background: var(--card); box-shadow: inset 0 0 0 1px var(--ink); }
 	.step-body button:disabled { opacity: .45; cursor: default; }
 	@media (hover: hover) { .step-body button:not(.btn):not(:disabled):hover { border-color: var(--ink); } }
 	.palette button { display: flex; align-items: center; gap: 8px; text-align: left; padding: 8px 10px; font-size: 14px; }
-	.palette span { min-width: 0; }
+	.palette span { min-width: 0; overflow-wrap: anywhere; }
 	i { width: 12px; height: 12px; border-radius: 50%; flex: none; } kbd { margin-left: auto; font-family: inherit; font-size: 12px; }
 </style>

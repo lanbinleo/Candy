@@ -1,11 +1,13 @@
 <script lang="ts">
 	import '../app.css';
+	import { version } from '$app/env';
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
 	import { onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { api } from '#lib/api.ts';
 	import { store } from '#lib/store.svelte.ts';
+	import { outbox } from '#lib/time/outbox.svelte.ts';
 	import Toast from '#lib/Toast.svelte';
 	import Sheet from '#lib/Sheet.svelte';
 	import TaskDetail from '#lib/TaskDetail.svelte';
@@ -54,11 +56,16 @@
 
 	$effect(() => {
 		if (import.meta.env.DEV || typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !window.isSecureContext) return;
-		navigator.serviceWorker.register('/sw.js').catch(() => {});
+		navigator.serviceWorker.register(`/sw.js?v=${encodeURIComponent(version)}`, { updateViaCache: 'none' }).catch(() => {});
+	});
+
+	$effect(() => {
+		if (!isLogin && ready) return untrack(() => outbox.start());
 	});
 
 	// 只在「离线」或「有待同步」时提示；平时不占版面
-	const status = $derived(!store.online ? (store.pending ? `离线 · ${store.pending} 条待同步` : '离线') : store.pending ? `${store.pending} 条待同步` : '');
+	const pending = $derived(store.pending + outbox.items.length);
+	const status = $derived(!store.online ? (pending ? `离线 · ${pending} 条待同步` : '离线') : pending ? `${pending} 条待同步` : '');
 	const showStatus = $derived(!!status);
 </script>
 

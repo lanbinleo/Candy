@@ -1,6 +1,7 @@
 {
   "name": "Candy 待办",
   "short_name": "Candy",
+  "id": "/",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#eef0f2",

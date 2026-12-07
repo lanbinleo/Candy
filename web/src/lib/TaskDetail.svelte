@@ -116,10 +116,10 @@
 {/if}
 
 <style>
-	.detail { display: grid; gap: 18px; }
-	section { display: grid; gap: 8px; }
+	.detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+	section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 	.chain { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-bottom: -10px; }
-	.chain button { color: var(--muted); padding: 4px 2px; text-decoration: underline; text-underline-offset: 3px; }
+	.chain button { max-width: 100%; overflow-wrap: anywhere; text-align: start; color: var(--muted); padding: 4px 2px; text-decoration: underline; text-underline-offset: 3px; }
 	.title { width: 100%; field-sizing: content; min-height: 44px; resize: none; border: 1px solid transparent; border-radius: var(--r-sm); background: transparent; padding: 6px 8px; margin: 0 -8px; font-size: 20px; font-weight: 500; line-height: 1.4; outline: none; overflow-wrap: anywhere; }
 	.title:hover { background: var(--soft); }
 	.title:focus { background: var(--soft); border-color: var(--line); }

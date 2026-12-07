@@ -80,8 +80,7 @@
 
 <style>
 	.head { display: flex; align-items: center; padding: 2px 2px 0; }
-	.filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
-	.filters::-webkit-scrollbar { display: none; }
+	.filters { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 2px; }
 	.search { height: 42px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); padding: 0 20px; font-size: 16px; outline: none; }
 	.search:focus { border-color: var(--pink); }
 	.head { display: flex; align-items: baseline; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }

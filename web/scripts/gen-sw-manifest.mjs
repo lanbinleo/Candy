@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL('../build', import.meta.url));
 const FIXED = new Set([
 	'/index.html',
 	'/manifest.webmanifest',
+	'/manifest-dark.webmanifest',
 	'/icon.svg',
 	'/icon-192.png',
 	'/icon-180.png',

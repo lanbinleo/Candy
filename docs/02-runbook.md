@@ -43,7 +43,7 @@ unset candy_password
 ## 数据和备份
 
 - 日常备份可用设置页的 JSON 导出。导入时先预览，再确认替换。
-- 日迹升级直接打开原 SQLite 文件，在事务中新增日迹表及模块版本（当前为 2；从 1 升级时只新增 `time_category` 分类表，已有记录不变）。原有任务、会话和待办同步游标继续使用原表。演练或回退时，用 SQLite 在线备份或停服后的一致性副本，避免只复制正在写入的 WAL 数据库主文件。
+- 日迹升级在打开原 SQLite 文件时自动执行。版本 1 升至 2 时新增 `time_category` 分类表。版本 2 升至 3 时，在事务中把已有任务 ID 移到日迹表的独立列，并为人物和地点新增归档状态。没有任务 ID 的记录保留为未关联。演练或回退时，用 SQLite 在线备份或停服后的一致性副本，避免只复制正在写入的 WAL 数据库主文件。
 - 新版 JSON（v2）含任务与日迹。恢复旧版 JSON（v1）只替换任务。保留升级前的 SQLite 一致性备份，可恢复到当时的任务、字段时间戳和会话状态。
 - 从 Markdown 迁移时，用 Node 24 运行 `node server/scripts/md-to-backup.ts '/path/to/TODO LIST.md' > backup.json`，再在设置页导入。旧文件未记录完成时间时，已完成项目使用转换时间。
 - `docker compose down` 保留任务卷，`docker compose down -v` 会删除任务卷。

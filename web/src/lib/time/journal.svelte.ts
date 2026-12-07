@@ -1,6 +1,8 @@
 import { ApiError, errorText } from '#lib/api.ts';
 import { cachedConfig, cachedDay, loadConfig, loadDay } from './cache.ts';
 import { shiftDay, type Config, type Entry, type Summary } from './client.ts';
+import { outbox } from './outbox.svelte.ts';
+import { mergeEntries } from './storage.ts';
 
 export type JournalMode = 'capture' | 'review';
 
@@ -13,7 +15,12 @@ export function calendarDate(value: string | null) {
 // The mounted view owns its request generations. Its confirmed cache is shared across visits.
 export class Journal {
 	config = $state.raw<Config | null>(null);
-	rows = $state.raw<Entry[] | null>(null);
+	private confirmed = $state.raw<Entry[] | null>(null);
+	rows = $derived.by(() => {
+		const base = this.confirmed ?? [];
+		const local = outbox.rows.filter(e => e.date === this.date && !base.some(row => row.source_ref === e.source_ref));
+		return this.confirmed || local.length ? mergeEntries(base, local) : null;
+	});
 	summary = $state.raw<Summary | null>(null);
 	date = $state('');
 	mode = $state<JournalMode>('capture');
@@ -51,7 +58,7 @@ export class Journal {
 	clear() {
 		this.configRequest++;
 		this.request++;
-		this.config = this.rows = this.summary = null;
+		this.config = this.confirmed = this.summary = null;
 		this.rowDate = this.summaryKey = this.error = '';
 		this.refreshing = false;
 	}
@@ -65,6 +72,12 @@ export class Journal {
 		if (e instanceof ApiError && e.status === 401) this.clear();
 		if (e instanceof ApiError && !e.status) this.offline = true;
 		else this.error = errorText(e);
+	}
+
+	accept(entries: Entry[]) {
+		const added = entries.filter(e => e.date === this.date);
+		if (added.length) this.confirmed = mergeEntries(this.confirmed ?? [], added);
+		if (entries.some(e => e.date >= this.from && e.date <= this.date)) void this.refresh();
 	}
 
 	async reload() {
@@ -96,7 +109,7 @@ export class Journal {
 		const changedRange = this.summaryKey !== key;
 		if (changedDay || changedRange || !this.rows || !this.summary) {
 			const cached = cachedDay(date, from);
-			if (changedDay || !this.rows) this.rows = (cached ?? cachedDay(date))?.entries ?? null;
+			if (changedDay || !this.confirmed) this.confirmed = (cached ?? cachedDay(date))?.entries ?? null;
 			if (changedRange || !this.summary) this.summary = cached?.stats ?? null;
 			this.rowDate = date;
 			this.summaryKey = key;
@@ -107,7 +120,7 @@ export class Journal {
 		try {
 			const result = await loadDay(date, from);
 			if (!result || request !== this.request || !this.mounted) return false;
-			this.rows = result.entries;
+			this.confirmed = result.entries;
 			this.summary = result.stats;
 			this.offline = false;
 			return true;

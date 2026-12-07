@@ -53,7 +53,7 @@ export async function req<T>(method: string, path: string, body?: unknown, expec
 		body: body === undefined ? undefined : JSON.stringify(body)
 	}).catch(() => { throw new ApiError(0, 'NETWORK', '连不上服务器，检查网络后重试'); });
 	if (!res.ok) {
-		if (res.status === 401 && path !== '/auth/login') invalidateJournal({ type:'logout' });
+		if (res.status === 401 && path !== '/auth/login') invalidateJournal({ type:'logout', expired:true });
 		const j = await res.json().catch(() => null);
 		throw new ApiError(res.status, j?.error?.code ?? 'HTTP', j?.error?.message ?? res.statusText);
 	}

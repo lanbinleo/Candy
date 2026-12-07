@@ -47,7 +47,7 @@
 </script>
 
 <!-- 几何与 TaskNode 对齐：折叠槽位 + 勾选框列 + 标题，保证草稿输入框和任务标题左边界一致 -->
-<div class="draft" style="--d:{depth}">
+<div class="draft task-level" style="--d:{depth}">
 	<span class="fold-slot"></span>
 	<span class="chk"><span class="dot"></span></span>
 	<input
@@ -62,7 +62,7 @@
 </div>
 
 <style>
-	.draft { display: flex; align-items: center; gap: var(--task-gap); min-height: 44px; padding-left: calc(var(--task-inset) + var(--indent) * var(--d)); }
+	.draft { display: flex; align-items: center; gap: var(--task-gap); min-height: 44px; padding-left: calc(var(--task-inset) + var(--level-indent)); }
 	.fold-slot { width: var(--task-fold); height: 28px; flex: none; }
 	.chk { width: var(--task-check); height: 44px; display: grid; place-items: center; flex: none; }
 	.dot { width: var(--task-ring); height: var(--task-ring); border-radius: 50%; border: 2px dashed var(--line); flex: none; }

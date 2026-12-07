@@ -8,7 +8,7 @@ async function login(page:Page) {
 }
 
 async function expectNoOverflow(page:Page) {
-	await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+	await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 }
 
 test('迟到的常用事件不改变手指下的选项', async ({page}, info) => {
@@ -108,13 +108,15 @@ for (const width of [320,390]) {
 		const wake=await page.getByLabel('起床',{exact:true}).boundingBox();
 		expect(Math.abs(wake!.y-sleep!.y)).toBeLessThan(2);
 		expect(wake!.height).toBeGreaterThanOrEqual(44);
-		const details=page.locator('summary').filter({hasText:'管理人物与地点'});
-		expect((await details.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-		await details.tap();
+		const manager=page.getByRole('region',{name:'管理人物与地点'});
+		await expect(manager.getByRole('heading',{name:'管理人物与地点'})).toBeVisible();
+		await manager.getByRole('searchbox',{name:'搜索人物'}).fill(name);
+		await manager.getByLabel('排序标签').selectOption('name');
 		const savedUnit=await page.getByLabel('每份时长').inputValue();
 		const unsavedUnit=savedUnit==='15'?'5':'15';
 		await page.getByLabel('每份时长').selectOption(unsavedUnit);
-		await page.getByRole('button',{name:new RegExp(name)}).tap();
+		await manager.getByRole('button',{name:new RegExp(name)}).tap();
+		await expect(page.getByRole('dialog',{name:'编辑人物'})).toBeVisible();
 		await expect(page.getByLabel('名称',{exact:true})).toBeFocused();
 		await page.getByLabel('描述',{exact:true}).fill('长描述'.repeat(32));
 		await page.getByRole('button',{name:'保存标签'}).tap();

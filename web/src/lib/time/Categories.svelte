@@ -187,8 +187,8 @@
 	.grid4 button { padding: 0 4px; color: var(--ink); }
 	.grid4 [aria-pressed=true] { color: var(--on-ink); }
 	.titles { display: flex; flex-wrap: wrap; gap: 6px; }
-	.title-chip { display: inline-flex; align-items: center; gap: 2px; padding-left: 12px; min-height: 36px; border-radius: 999px; background: var(--soft); border: 1px solid var(--line); color: var(--ink); font-size: 14px; }
-	.title-chip button { width: 32px; height: 34px; color: var(--muted); font-size: 16px; }
+	.title-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; overflow-wrap: anywhere; padding-left: 12px; min-height: 36px; border-radius: 999px; background: var(--soft); border: 1px solid var(--line); color: var(--ink); font-size: 14px; }
+	.title-chip button { flex: none; width: 32px; height: 34px; color: var(--muted); font-size: 16px; }
 	.add { display: flex; gap: 8px; }
 	.add input { flex: 1; }
 	.toggle { display: flex; align-items: flex-start; gap: 10px; color: var(--ink); font-size: 15px; cursor: pointer; }

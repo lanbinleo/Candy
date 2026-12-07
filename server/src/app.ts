@@ -125,6 +125,7 @@ export function createApp(db: DatabaseSync) {
 		app.use('*', async (c, next) => {
 			await next();
 			if (c.res.status === 200 && c.req.path.startsWith('/_app/immutable/')) c.header('Cache-Control', 'public, max-age=31536000, immutable');
+			else if (c.req.path === '/sw.js' || c.req.path === '/sw-manifest.json') c.header('Cache-Control', 'no-store');
 			else if (c.res.headers.get('content-type')?.includes('text/html')) c.header('Cache-Control', 'no-cache');
 		});
 		app.use('*', serveStatic({ root }));

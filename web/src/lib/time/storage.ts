@@ -1,16 +1,18 @@
 import type { Config, Entry, Summary } from './client.ts';
 
 export type JournalChange =
-	| { type: 'dates'; dates: string[] }
+	| { type: 'dates'; dates: string[]; tagUsage?: boolean }
+	| { type: 'confirmed'; entries: Entry[] }
 	| { type: 'config'; summaries?: boolean }
 	| { type: 'reset' }
-	| { type: 'logout' };
+	| { type: 'logout'; expired?: boolean };
 
 export interface DaySnapshot { entries: Entry[]; stats: Summary }
 
 const PREFIX = 'candy-time-v1:';
 export const configKey = PREFIX + 'config';
 const SIGNAL = 'journal-change-v1';
+export const capturePrefix = 'candy-capture:';
 const SESSION = 'journal-session-v1';
 const LIMIT = 24;
 // localStorage uses UTF-16. Keep room for Candy's offline task queue.
@@ -77,10 +79,11 @@ function marker(key: string) {
 
 function affects(key: string, change: JournalChange): boolean {
 	if (change.type === 'config') return key === configKey || !!change.summaries;
-	if (change.type !== 'dates') return true;
-	if (key === configKey) return false;
+	if (change.type !== 'dates' && change.type !== 'confirmed') return true;
+	if (key === configKey) return change.type === 'dates' && !!change.tagUsage;
 	const [from,to] = key.slice(PREFIX.length).split('/');
-	return change.dates.some((date) => date >= from && date <= to);
+	const dates = change.type === 'dates' ? change.dates : change.entries.map(e => e.date);
+	return dates.some((date) => date >= from && date <= to);
 }
 
 function cancel(change: JournalChange) {
@@ -110,11 +113,28 @@ export async function loadSnapshot<T>(key: string, fetchValue: () => Promise<T>)
 export function invalidateJournal(change: JournalChange) {
 	cancel(change);
 	try {
-		for (const key of keys()) if (affects(key,change)) localStorage.removeItem(key);
+		for (const key of keys()) {
+			if (!affects(key,change)) continue;
+			if (change.type === 'confirmed') {
+				const day = read<DaySnapshot>(key)?.value;
+				const date = key.split('/').at(-1);
+				if (day) write(key, { ...day, entries: mergeEntries(day.entries, change.entries.filter(e => e.date === date)) }, performance.timeOrigin + performance.now());
+			} else localStorage.removeItem(key);
+		}
+		if (change.type === 'reset' || (change.type === 'logout' && !change.expired)) {
+			for (const key of Object.keys(localStorage)) if (key.startsWith(capturePrefix)) localStorage.removeItem(key);
+		}
 		const nonce = crypto.randomUUID();
 		if (change.type === 'reset' || change.type === 'logout') localStorage.setItem(SESSION,nonce);
 		localStorage.setItem(SIGNAL,JSON.stringify({ ...change, nonce }));
 	} catch { /* Storage is optional for online use. */ }
+	window.dispatchEvent(new CustomEvent<JournalChange>(SIGNAL, { detail: change }));
+}
+
+export function mergeEntries(base: Entry[], added: Entry[]) {
+	const rows = new Map(base.map(e => [e.id, e]));
+	for (const e of added) rows.set(e.id, e);
+	return [...rows.values()].sort((a,b) => a.start_min - b.start_min);
 }
 
 export function watchJournal(listener: (change: JournalChange) => void) {
@@ -122,11 +142,17 @@ export function watchJournal(listener: (change: JournalChange) => void) {
 		if (event.key !== SIGNAL || !event.newValue) return;
 		let change: JournalChange;
 		try { change = JSON.parse(event.newValue); } catch { return; }
-		if (!change || !['dates','config','reset','logout'].includes(change.type)) return;
+		if (!change || !['dates','confirmed','config','reset','logout'].includes(change.type)) return;
 		if (change.type === 'dates' && !Array.isArray(change.dates)) return;
+		if (change.type === 'confirmed' && !Array.isArray(change.entries)) return;
 		cancel(change);
 		listener(change);
 	};
 	window.addEventListener('storage',receive);
-	return () => window.removeEventListener('storage',receive);
+	const local = (event: Event) => {
+		const change = (event as CustomEvent<JournalChange>).detail;
+		if (change) listener(change);
+	};
+	window.addEventListener(SIGNAL,local);
+	return () => { window.removeEventListener('storage',receive); window.removeEventListener(SIGNAL,local); };
 }

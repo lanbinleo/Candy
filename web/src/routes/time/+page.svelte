@@ -5,6 +5,7 @@
 	import { ApiError, errorText } from '#lib/api.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import { watchJournal } from '#lib/time/cache.ts';
+	import { outbox } from '#lib/time/outbox.svelte.ts';
 	import { calendarDate, Journal, type JournalMode } from '#lib/time/journal.svelte.ts';
 	import { time, timeline, nextGap, clock, duration, entryColor, skipped, SKIPPED, type Entry, type Slot } from '#lib/time/client.ts';
 	import Capture from '#lib/time/Capture.svelte';
@@ -22,7 +23,9 @@
 	let sheet = $state<ReturnType<typeof Sheet>>();
 	let mounted = false;
 	let overlay = $state.raw<{ descriptor: NonNullable<App.PageState['journalDialog']>; slot: Slot } | null>(null);
-	const canWrite = $derived(!journal.offline && !busy && journal.rows !== null);
+	const hasPendingCapture = $derived(outbox.rows.some(entry => entry.date === journal.date));
+	const canWrite = $derived(!journal.offline && !busy && journal.rows !== null && !hasPendingCapture);
+	const canCapture = $derived(!busy && !!journal.config && !!journal.date && (journal.rows !== null || journal.offline));
 
 	function viewUrl() {
 		const url = new URL(page.url.href);
@@ -44,7 +47,7 @@
 	}
 
 	function show(kind: 'capture' | 'gap' | 'review', slot?: Slot) {
-		if (!slot || busy || (kind !== 'review' && !canWrite)) return;
+		if (!slot || busy || (kind !== 'review' && !canCapture)) return;
 		const descriptor = { kind, date: journal.date, start: slot.start, id: slot.entry?.id };
 		const navigate = page.state.journalDialog ? replaceState : pushState;
 		void navigate(viewUrl(), { ...page.state, journalDialog: descriptor });
@@ -71,7 +74,7 @@
 		}
 		const current = overlay?.descriptor;
 		if (current && current.kind === next.kind && current.date === next.date && current.start === next.start && current.id === next.id) return;
-		if (!journal.rows || journal.date !== next.date) return;
+		if ((!journal.rows && !journal.offline) || journal.date !== next.date) return;
 		const slot = slots.find(s => next.id ? s.entry?.id === next.id : !s.entry && s.start === next.start);
 		if (slot) overlay = { descriptor: next, slot };
 		else close();
@@ -91,7 +94,9 @@
 				if (overlay) close();
 				journal.clear();
 				void journal.reload();
-			} else if (change.type === 'config') {
+			} else if (change.type === 'confirmed') {
+				journal.accept(change.entries);
+			} else if (change.type === 'config' || (change.type === 'dates' && change.tagUsage)) {
 				void journal.reload();
 			} else if (change.type === 'dates' && change.dates.some(d => d >= journal.from && d <= journal.date)) {
 				void journal.refresh();
@@ -117,19 +122,18 @@
 	function shortcut(e: KeyboardEvent) {
 		if (overlay || e.repeat || e.metaKey || e.altKey || e.ctrlKey || e.isComposing || review) return;
 		if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input,select,textarea'))) return;
-		if (e.key.toLowerCase() === 'n' && canWrite) { e.preventDefault(); show('capture', cursor); }
+		if (e.key.toLowerCase() === 'n' && canCapture) { e.preventDefault(); show('capture', cursor); }
 	}
 
-	async function logged(added: Entry[]) {
+	function logged(added: Entry[]) {
 		const last = added.at(-1)!;
-		const origin = overlay;
-		busy = true;
-		journal.select(last.date);
-		const fresh = await journal.refresh();
-		busy = false;
-		if (!mounted || !origin || overlay !== origin || !page.state.journalDialog) return;
+		if (!mounted || !overlay || !page.state.journalDialog) return;
+		if (journal.date !== last.date) {
+			journal.select(last.date);
+			void journal.refresh();
+		}
 		toast.show('已记录「' + last.title + '」', null, 2400);
-		const next = fresh && slots.find(s => !s.entry && s.start >= last.start_min + last.duration_min);
+		const next = slots.find(s => !s.entry && s.start >= last.start_min + last.duration_min);
 		if (next) show('capture', next); else close();
 	}
 
@@ -149,13 +153,16 @@
 	}
 
 	function fill(slot: Slot, title: string) {
-		void mutate(() => time.add({ date: journal.date, start_min: slot.start, duration_min: slot.end - slot.start,
-			title, category_id: title === '刷手机' ? 'stolen' : 'maintenance' }), '空段已补齐');
+		if (!canCapture) return;
+		try {
+			outbox.add({ date: journal.date, start_min: slot.start, duration_min: slot.end - slot.start,
+				title, category_id: title === '略过' ? SKIPPED : title === '刷手机' ? 'stolen' : 'maintenance' });
+			finish();
+			toast.show(title === '略过' ? '已略过，这段不计入统计' : '空段已补齐', null, 2400);
+		} catch (e) { toast.show(errorText(e)); }
 	}
 
-	function skip(slot: Slot) {
-		void mutate(() => time.add({ date: journal.date, start_min: slot.start, duration_min: slot.end - slot.start, title: '略过', category_id: SKIPPED }), '已略过，这段不计入统计');
-	}
+	function skip(slot: Slot) { fill(slot, '略过'); }
 
 	function merge(slot: Slot, previous: Entry) {
 		void mutate(() => time.patch(previous, { duration_min: slot.end - previous.start_min }), '已合并到上一段');
@@ -194,8 +201,15 @@
 	{#if journal.error}
 		<div class="notice warn feedback" role="alert"><span>{journal.error}</span><button onclick={() => journal.reload()}>重新加载</button></div>
 	{/if}
+	{#each outbox.failures as item (item.key)}
+		<div class="notice warn feedback failure" role="alert">
+			<span>「{item.input.title}」上传失败，已保存在本机。{item.input.date} {clock(item.input.start_min)} · {duration(item.input.duration_min)} · {item.error}</span>
+			<button onclick={() => outbox.retry(item)}>重试上传</button>
+			<button onclick={() => { if (confirm('移除这条尚未上传的本机记录？')) outbox.discard(item); }}>移除本机记录</button>
+		</div>
+	{/each}
 
-	{#if journal.config && journal.rows}
+	{#if journal.config && (journal.rows || journal.offline)}
 		{#if review}
 			<div class="range"><div class="seg" role="group" aria-label="统计范围">
 				<button aria-pressed={!journal.week} onclick={() => navigate(journal.date, 'review', false)}>当日小结</button>
@@ -205,7 +219,7 @@
 			{:else}<div class="notice" role="status">{journal.offline ? '这个统计区间尚无缓存' : '正在读取小结…'}</div>{/if}
 		{:else}
 			<div class="actions">
-				<button class="btn pink sm" title="记一段（快捷键 N）" aria-keyshortcuts="N" disabled={!canWrite || !cursor} onclick={() => show('capture', cursor)}>
+				<button class="btn pink sm" title="记一段（快捷键 N）" aria-keyshortcuts="N" disabled={!canCapture || !cursor} onclick={() => show('capture', cursor)}>
 					<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>记一段
 				</button>
 				<button class="btn ghost sm" title="按设置里的入睡、起床时间填满空白" disabled={!canWrite || !cursor} onclick={() => mutate(() => time.sleep(journal.date), '已填入睡眠')}>填入睡眠</button>
@@ -216,11 +230,11 @@
 		{/if}
 
 		<section class="card timeline" aria-label={review ? '逐段复盘' : '时间线'}>
-			<div class="list-head"><h2 class="h2">{review ? '逐段复盘' : '时间线'}</h2><span class="pill">{journal.rows.length} 段</span></div>
+			<div class="list-head"><h2 class="h2">{review ? '逐段复盘' : '时间线'}</h2><span class="pill">{journal.rows?.length ?? 0} 段</span></div>
 			{#each slots as s (s.entry?.id ?? 'gap-' + s.start)}
 				{#if s.entry && skipped(s.entry)}
 					{#if !review}
-						<button class="slot empty passed" onclick={() => show('review', s)}>
+					<button class="slot empty passed" disabled={outbox.rows.some(row => row.id === s.entry?.id)} onclick={() => show('review', s)}>
 							<time>{clock(s.start)}<small>{clock(s.end)}</small></time><i></i>
 							<span class="event">略过<small>{duration(s.end - s.start)} · 不计入统计</small></span>
 						</button>
@@ -228,20 +242,20 @@
 				{:else if s.entry}
 					{@const e = s.entry}
 						{@const cat = journal.config.categories.find(c => c.id === e.category_id)}
-					<button class="slot" onclick={() => show('review', s)}>
+					<button class="slot" disabled={outbox.rows.some(row => row.id === e.id)} onclick={() => show('review', s)}>
 						<time>{clock(s.start)}<small>{clock(s.end)}</small></time>
 							<i class:warning={cat?.id === 'stolen'} style:background-color={entryColor(e, journal.config.categories)}></i>
-							<span class="event"><strong>{e.title}</strong><small>{cat?.name ?? '分类待同步'} · {duration(e.duration_min)}{e.reviewed_at ? ' · 已复盘' : ''}</small></span>
+							<span class="event"><strong>{e.title}</strong><small>{cat?.name ?? '分类待同步'} · {duration(e.duration_min)}{outbox.rows.some(row => row.id === e.id) ? ' · 待同步' : e.reviewed_at ? ' · 已复盘' : ''}</small></span>
 						{#if e.happiness !== null}<span class="pill score">{e.happiness} 分</span>{/if}
 					</button>
 				{:else if !review}
-					<button class="slot empty" disabled={!canWrite} onclick={() => show(s.end-s.start <= 30 ? 'gap' : 'capture', s)}>
+					<button class="slot empty" disabled={!canCapture} onclick={() => show(s.end-s.start <= 30 ? 'gap' : 'capture', s)}>
 						<time>{clock(s.start)}<small>{clock(s.end)}</small></time><i></i>
 						<span class="event">未填时段<small>{duration(s.end - s.start)}</small></span><b aria-hidden="true">＋</b>
 					</button>
 				{/if}
 			{/each}
-			{#if review && !journal.rows.length}<p class="label">当天还没有记录。</p>{/if}
+			{#if review && !journal.rows?.length}<p class="label">当天还没有记录。</p>{/if}
 			{#if !review && journal.summary}
 				<div class="totals"><span>可支配 {duration(journal.summary.buckets.discretionary)} / 目标 2–5 小时</span><span>被偷走 {duration(journal.summary.buckets.stolen)}</span></div>
 			{/if}
@@ -279,11 +293,11 @@
 				<div class="gap-sheet">
 					<p class="label">这 {duration(slot.end - slot.start)}在做什么？</p>
 					<div class="gap-actions">
-						{#each ['通勤','课间·过渡','刷手机'] as name}<button class="btn ghost sm" disabled={!canWrite} onclick={() => fill(slot, name)}>{name}</button>{/each}
+						{#each ['通勤','课间·过渡','刷手机'] as name}<button class="btn ghost sm" disabled={!canCapture} onclick={() => fill(slot, name)}>{name}</button>{/each}
 						{#if previous && !skipped(previous)}<button class="btn ghost sm" disabled={!canWrite} onclick={() => merge(slot, previous)}>并入「{previous.title}」</button>{/if}
-						<button class="btn ghost sm" disabled={!canWrite} onclick={() => skip(slot)}>略过</button>
+						<button class="btn ghost sm" disabled={!canCapture} onclick={() => skip(slot)}>略过</button>
 					</div>
-					<button class="btn sm block" disabled={!canWrite} onclick={() => show('capture', slot)}>自己填写…</button>
+					<button class="btn sm block" disabled={!canCapture} onclick={() => show('capture', slot)}>自己填写…</button>
 				</div>
 			{/if}
 		{/key}
@@ -298,6 +312,7 @@
 	.actions svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 	.gap-sheet { display: grid; gap: 12px; } .gap-sheet p { margin: 0; }
 	.gap-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+	.gap-actions button { max-width: 100%; height: auto; min-height: 44px; overflow-wrap: anywhere; }
 	.range { display: flex; }
 	.list-head { padding-bottom: 8px; } .list-head h2 { margin: 0; }
 	.slot { width: 100%; display: grid; grid-template-columns: 45px 5px minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 9px 2px; min-height: 56px; text-align: left; border-top: 1px solid var(--line); }
@@ -312,6 +327,7 @@
 	.totals { border-top: 1px solid var(--line); padding-top: 10px; flex-wrap: wrap; justify-content: space-between; font-size: 12px; color: var(--muted); }
 	.pending, .state-note { color: var(--muted); } .pending { min-height: 96px; }
 	.feedback { justify-content: space-between; flex-wrap: wrap; } .feedback button { text-decoration: underline; }
+	.failure { justify-content: flex-start; } .failure span { width: 100%; overflow-wrap: anywhere; }
 	.slot { transition: background-color var(--dur-fast); border-radius: 0; }
 	.slot:not(:disabled):active { background: var(--soft); }
 	@media(hover: hover) { .slot:not(:disabled):hover { background: var(--soft); } }

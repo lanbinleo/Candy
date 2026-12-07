@@ -3,12 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { tx } from '../db.ts';
-import { badRequest, notFound } from '../lib/errors.ts';
+import { badRequest, conflict, notFound } from '../lib/errors.ts';
 import { nowISO, today } from '../lib/time.ts';
 import { TZ_APP } from '../config.ts';
 import { day, entryFields, parse, prefsSchema, tagSchema } from './model.ts';
 import { categoryInput, createCategory, listCategories, removeCategory, updateCategory } from './categories.ts';
-import { applySleep, createEntries, entries, one, settings, splitEntry, tags, writeEntry } from './entries.ts';
+import { applySleep, asTag, createEntries, entries, one, settings, splitEntry, tags, tagUsage, writeEntry } from './entries.ts';
 import { summarize } from './stats.ts';
 
 async function body(c: Context) {
@@ -25,7 +25,7 @@ function range(c: Context) {
 
 export function timeRoutes(db: DatabaseSync) {
 	const r = new Hono();
-	r.get('/config', (c) => c.json({ today: today(), time_zone: TZ_APP, categories: listCategories(db), settings: settings(db), tags: tags(db) }));
+	r.get('/config', (c) => c.json({ today: today(), time_zone: TZ_APP, categories: listCategories(db), settings: settings(db), tags: tags(db), tag_usage: tagUsage(db) }));
 	r.put('/settings', async (c) => {
 		const p = parse(prefsSchema, await body(c));
 		db.prepare('UPDATE time_settings SET unit_min=?,sleep_start=?,sleep_end=? WHERE id=1').run(p.unit_min,p.sleep_start,p.sleep_end);
@@ -41,15 +41,24 @@ export function timeRoutes(db: DatabaseSync) {
 	});
 	r.delete('/categories/:id', (c) => c.json({ category: tx(db, () => removeCategory(db, c.req.param('id'))) }));
 	r.post('/tags', async (c) => {
-		const t = parse(tagSchema.omit({ id:true }), await body(c));
-		const id = randomUUID();
-		db.prepare('INSERT INTO time_tag VALUES(?,?,?,?) ON CONFLICT(kind,name) DO NOTHING').run(id,t.kind,t.name,t.description);
-		return c.json(db.prepare('SELECT * FROM time_tag WHERE kind=? AND name=?').get(t.kind,t.name));
+		const t = parse(tagSchema.omit({ id:true, archived:true }).extend({ create_only: z.boolean().optional() }), await body(c));
+		const result = db.prepare('INSERT INTO time_tag(id,kind,name,description) VALUES(?,?,?,?) ON CONFLICT(kind,name) DO NOTHING')
+			.run(randomUUID(),t.kind,t.name,t.description);
+		const tag = asTag(db.prepare('SELECT * FROM time_tag WHERE kind=? AND name=?').get(t.kind,t.name)!);
+		if (tag.archived) throw conflict('TAG_ARCHIVED', '同名标签已归档，可在设置中恢复');
+		if (!result.changes && t.create_only) throw conflict('TAG_EXISTS', '已有同名标签');
+		return c.json(tag);
 	});
 	r.patch('/tags/:id', async (c) => {
-		const t = parse(tagSchema.pick({ name:true, description:true }), await body(c));
-		const res = db.prepare('UPDATE time_tag SET name=?,description=? WHERE id=?').run(t.name,t.description,c.req.param('id'));
-		if (!res.changes) throw notFound('标签');
+		const t = parse(tagSchema.pick({ name:true, description:true }).extend({ archived: z.boolean().optional() }), await body(c));
+		const id = c.req.param('id');
+		const current = db.prepare('SELECT kind FROM time_tag WHERE id=?').get(id);
+		if (!current) throw notFound('标签');
+		if (db.prepare('SELECT 1 FROM time_tag WHERE kind=? AND name=? AND id<>?').get(current.kind!,t.name,id)) {
+			throw conflict('TAG_EXISTS', '已有同名标签');
+		}
+		db.prepare('UPDATE time_tag SET name=?,description=?,archived=COALESCE(?,archived) WHERE id=?')
+			.run(t.name,t.description,t.archived === undefined ? null : Number(t.archived),id);
 		return c.body(null,204);
 	});
 	r.get('/entries', (c) => {

@@ -8,26 +8,37 @@ async function login(page: Page) {
 }
 const settingsLink = (page: Page) => page.locator('aside').getByRole('link', { name: '设置', exact: true });
 
+async function expectTheme(page: Page, mode: 'light' | 'dark') {
+	const color = mode === 'dark' ? '#121315' : '#eef0f2';
+	const manifest = mode === 'dark' ? '/manifest-dark.webmanifest' : '/manifest.webmanifest';
+	await expect(page.locator('html')).toHaveAttribute('data-theme', mode);
+	await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute('content', mode);
+	await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', color);
+	await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', manifest);
+	const response = await page.request.get(manifest);
+	expect(await response.json()).toMatchObject({ id: '/', start_url: '/', display: 'standalone', theme_color: color, background_color: color });
+}
+
 test('日夜间：设置里切换立即生效，刷新后保持，跟随系统', async ({ page }) => {
 	await page.emulateMedia({ colorScheme: 'light' });
 	await login(page);
-	const html = page.locator('html');
-	await expect(html).toHaveAttribute('data-theme', 'light');
+	await expectTheme(page, 'light');
 	await settingsLink(page).click();
 	const group = page.getByRole('group', { name: '主题' });
 	await expect(page.getByLabel('每份时长')).toBeVisible();
 	await expect(page.getByRole('button', { name: '新增分类' })).toBeEnabled();
 	await group.getByRole('button', { name: '深色' }).click();
-	await expect(html).toHaveAttribute('data-theme', 'dark');
-	const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-	expect(bg).not.toBe('rgb(238, 240, 242)');
+	await expectTheme(page, 'dark');
+	await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(18, 19, 21)');
 	await page.reload();
-	await expect(html).toHaveAttribute('data-theme', 'dark');
+	await expectTheme(page, 'dark');
 	await expect(group.getByRole('button', { name: '深色' })).toHaveAttribute('aria-pressed', 'true');
 	await group.getByRole('button', { name: '跟随系统' }).click();
-	await expect(html).toHaveAttribute('data-theme', 'light');
+	await expectTheme(page, 'light');
 	await page.emulateMedia({ colorScheme: 'dark' });
-	await expect(html).toHaveAttribute('data-theme', 'dark');
+	await expectTheme(page, 'dark');
+	await group.getByRole('button', { name: '浅色' }).click();
+	await expectTheme(page, 'light');
 	await page.emulateMedia({ colorScheme: 'light' });
 });
 
@@ -82,4 +93,48 @@ test('分类编辑：改名、新增、停用都反映到快录', async ({ page 
 	await edit.getByRole('button', { name: '确认删除' }).click();
 	await expect(edit).toHaveCount(0);
 	await expect(row).toHaveCount(0);
+});
+
+test('历史使用次数优先，低频地点可搜索、归档和恢复', async ({ page }, info) => {
+	await login(page);
+	const date = info.project.name === 'mobile' ? '2026-08-03' : '2026-08-04';
+	const frequentName = 'Z 常去图书馆 ' + info.project.name;
+	async function addPlace(name: string, description = '') {
+		const res = await page.request.post('/api/time/tags', { data: { kind: 'place', name, description } });
+		expect(res.ok()).toBe(true);
+		return await res.json() as { id: string; name: string };
+	}
+	const frequent = await addPlace(frequentName);
+	const rare = await addPlace('Z 临时地点 ' + info.project.name, '偏远车站 ' + info.project.name);
+	for (let i = 0; i < 8; i++) await addPlace('A 候选地点 ' + info.project.name + ' ' + i);
+	const entries = await page.request.post('/api/time/entries', { data: Array.from({ length: 4 }, (_, i) => ({
+		date, start_min: 60 + i * 30, duration_min: 20, title: i === 3 ? '待复盘记录' : '图书馆记录',
+		category_id: 'growth', location: i === 3 ? null : frequent.id
+	})) });
+	expect(entries.ok()).toBe(true);
+	await page.goto('/time?date=' + date);
+	await page.getByRole('button', { name: /待复盘记录/ }).click();
+	const review = page.getByRole('dialog', { name: '时间块复盘' });
+	const places = review.getByRole('group', { name: '地点', exact: true });
+	await expect(places.getByRole('button').first()).toHaveText(frequentName);
+	await expect(places.getByRole('button', { name: rare.name, exact: true })).toHaveCount(0);
+	await places.getByRole('searchbox').fill(rare.name);
+	await places.getByRole('button', { name: rare.name, exact: true }).click();
+	await review.getByRole('button', { name: '保存复盘' }).click();
+	await expect(review).toHaveCount(0);
+	await settingsLink(page).click();
+	const manager = page.getByRole('region', { name: '管理人物与地点' });
+	await manager.getByRole('button', { name: '地点', exact: true }).click();
+	await manager.getByRole('searchbox', { name: '搜索地点' }).fill('偏远车站 ' + info.project.name);
+	const chip = manager.getByRole('button', { name: new RegExp(rare.name) });
+	await chip.click();
+	const editor = page.getByRole('dialog', { name: '编辑地点' });
+	await expect(editor.getByText('1 次使用', { exact: true })).toBeVisible();
+	await editor.getByRole('button', { name: '归档', exact: true }).click();
+	await expect(chip).toHaveCount(0);
+	await manager.getByRole('button', { name: '已归档' }).click();
+	await chip.click();
+	await editor.getByRole('button', { name: '恢复', exact: true }).click();
+	await manager.getByRole('button', { name: '已归档' }).click();
+	await expect(chip).toBeVisible();
 });

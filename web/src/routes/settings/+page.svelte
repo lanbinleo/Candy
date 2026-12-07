@@ -2,8 +2,10 @@
 	import { goto } from '$app/navigation';
 	import { api, errorText } from '#lib/api.ts';
 	import { store } from '#lib/store.svelte.ts';
+	import { outbox } from '#lib/time/outbox.svelte.ts';
 	import Preferences from '#lib/time/Preferences.svelte';
 	import Categories from '#lib/time/Categories.svelte';
+	import TagManager from '#lib/time/TagManager.svelte';
 	import { loadConfig } from '#lib/time/cache.ts';
 	import { theme, setTheme, type ThemeMode } from '#lib/theme.svelte.ts';
 	const MODES: [ThemeMode, string][] = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
@@ -11,6 +13,7 @@
 	let msg = $state('');
 	let err = $state('');
 	let pending = $state<unknown>(null);
+	const unsynced = $derived(store.pending + outbox.items.length);
 	let preview = $state<{ incoming?: number; current?: number; time_entries?: number | null } | null>(null);
 	let initialConfig: ReturnType<typeof loadConfig> | undefined;
 	const loadInitialConfig = () => initialConfig ??= loadConfig();
@@ -64,7 +67,7 @@
 	}
 
 	async function logout() {
-		if (store.pending && !confirm(`还有 ${store.pending} 条改动没同步到服务器，登出会丢掉它们。继续吗？`)) return;
+		if (unsynced && !confirm(`还有 ${unsynced} 条改动没同步到服务器，登出会丢掉它们。继续吗？`)) return;
 		try {
 			await api.logout();
 		} catch {}
@@ -83,6 +86,7 @@
 	</section>
 	{#key settingsVersion}
 		<Preferences {loadInitialConfig}/>
+		<TagManager {loadInitialConfig}/>
 		<Categories {loadInitialConfig}/>
 	{/key}
 
@@ -105,7 +109,7 @@
 
 	<div class="card stack">
 		<div class="h2" style="margin:0">账号</div>
-		<div class="label">待同步改动：{store.pending} 条 · {store.online ? '在线' : '离线'}</div>
+		<div class="label">待同步改动：{unsynced} 条 · {store.online ? '在线' : '离线'}</div>
 		<button class="btn ghost sm" onclick={logout}>登出</button>
 	</div>
 </div>

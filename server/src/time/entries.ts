@@ -21,13 +21,26 @@ export function one(db: DatabaseSync, id: string, expected?: string) {
 	return e;
 }
 export function tags(db: DatabaseSync) {
-	return db.prepare('SELECT * FROM time_tag ORDER BY kind,name').all() as unknown as Tag[];
+	return db.prepare('SELECT * FROM time_tag ORDER BY kind,name').all().map(asTag);
+}
+export function asTag(row: Record<string, SQLOutputValue>): Tag {
+	return { ...row, archived: Boolean(row.archived) } as Tag;
+}
+export function tagUsage(db: DatabaseSync): Record<string, number> {
+	const rows = db.prepare(`
+		SELECT tag_id, COUNT(*) AS total FROM (
+			SELECT person.value AS tag_id FROM time_entry, json_each(time_entry.data, '$.people') AS person
+			UNION ALL
+			SELECT json_extract(data, '$.location') AS tag_id FROM time_entry
+		) WHERE tag_id IS NOT NULL GROUP BY tag_id
+	`).all();
+	return Object.fromEntries(rows.map(({ tag_id, total }) => [String(tag_id), Number(total)]));
 }
 export function settings(db: DatabaseSync) {
 	return parse(prefsSchema, db.prepare('SELECT unit_min,sleep_start,sleep_end FROM time_settings WHERE id=1').get());
 }
 export function writeEntry(db: DatabaseSync, entry: Entry, update = false) {
-	const { id, date, start_min, duration_min, source_ref, ...data } = entry;
+	const { id, date, start_min, duration_min, source_ref, task_id, ...data } = entry;
 	if (start_min + duration_min > 1440) throw badRequest('时间块超出当天范围');
 	const overlap = db.prepare('SELECT 1 FROM time_entry WHERE date=? AND id<>? AND start_min < ? AND start_min+duration_min > ? LIMIT 1')
 		.get(date, id, start_min + duration_min, start_min);
@@ -37,9 +50,9 @@ export function writeEntry(db: DatabaseSync, entry: Entry, update = false) {
 	const cat = findCategory(db, data.category_id);
 	if (!cat) throw badRequest('未知分类');
 	if (data.custom_weights && !cat.weights.some(Boolean)) throw badRequest('中性与警示轨不参与混色');
-	const args = [date, start_min, duration_min, source_ref, JSON.stringify(data), id] as const;
-	if (update) db.prepare('UPDATE time_entry SET date=?, start_min=?, duration_min=?, source_ref=?, data=? WHERE id=?').run(...args);
-	else db.prepare('INSERT INTO time_entry(date,start_min,duration_min,source_ref,data,id) VALUES(?,?,?,?,?,?)').run(...args);
+	const args = [date, start_min, duration_min, source_ref, task_id, JSON.stringify(data), id] as const;
+	if (update) db.prepare('UPDATE time_entry SET date=?, start_min=?, duration_min=?, source_ref=?, task_id=?, data=? WHERE id=?').run(...args);
+	else db.prepare('INSERT INTO time_entry(date,start_min,duration_min,source_ref,task_id,data,id) VALUES(?,?,?,?,?,?,?)').run(...args);
 	return entry;
 }
 

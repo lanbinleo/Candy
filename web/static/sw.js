@@ -5,7 +5,7 @@ const VERSION = 'candy-shell-__BUILD_ID__';
 self.addEventListener('install', (e) => {
 	e.waitUntil(
 		(async () => {
-			const res = await fetch('/sw-manifest.json', { cache: 'no-store' });
+			const res = await fetch(`/sw-manifest.json?v=${VERSION}`, { cache: 'no-store' });
 			if (!res.ok) throw new Error('无法读取离线资源清单');
 			const manifest = await res.json();
 			if (VERSION !== 'candy-shell-' + manifest.build || !Array.isArray(manifest.files)) throw new Error('离线资源版本不一致');

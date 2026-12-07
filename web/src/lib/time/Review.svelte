@@ -3,6 +3,7 @@
 	import { errorText } from '#lib/api.ts';
 	import { clock, minute, duration, entryColor, time, BUCKETS, type Entry, type Config, type Tag } from './client.ts';
 	import TagSelect from './TagSelect.svelte';
+	import TaskLink from './TaskLink.svelte';
 	let { entry, config, done, created, offline = false, busy = $bindable(false), dirty = $bindable(false) }: {
 		entry: Entry; config: Config; done: () => void; created: (tag: Tag) => void; offline?: boolean; busy?: boolean; dirty?: boolean;
 	} = $props();
@@ -27,8 +28,8 @@
 		try { await action(); dirty = false; done(); } catch (e) { error = errorText(e); } finally { busy = false; }
 	}
 	function save() {
-		const { title, duration_min, category_id, bucket, custom_weights, happiness, meaning, elements, people, location, note } = draft;
-		return run(() => time.patch(entry, { title, start_min: minute(start), duration_min, category_id, bucket, custom_weights, happiness, meaning, elements, people, location, note, reviewed_at: new Date().toISOString() }));
+		const { title, task_id, duration_min, category_id, bucket, custom_weights, happiness, meaning, elements, people, location, note } = draft;
+		return run(() => time.patch(entry, { title, task_id, start_min: minute(start), duration_min, category_id, bucket, custom_weights, happiness, meaning, elements, people, location, note, reviewed_at: new Date().toISOString() }));
 	}
 	function mix(e: PointerEvent) {
 		const svg = e.currentTarget as SVGSVGElement;
@@ -47,6 +48,7 @@
 <div class="review">
 	{#if offline}<div class="notice" role="status">已离线，可以继续填写，联网后再保存。</div>{/if}
 	<label>事件名<input bind:value={draft.title} maxlength="500"/></label>
+	<TaskLink value={draft.task_id} change={task => draft.task_id = task?.id ?? null} showDetails/>
 	<div class="pair"><label>开始时间<input type="time" bind:value={start}/></label><label>时长（分钟）<input type="number" inputmode="numeric" min="1" max="1440" bind:value={draft.duration_min}/></label></div>
 	{#if validTime}<small class="span" aria-live="polite">{clock(minute(start))} – {clock(endMin)} · 共 {duration(draft.duration_min)}</small>{/if}
 	<div class="pair"><label>分类<select bind:value={draft.category_id} onchange={() => { draft.custom_weights = null; draft.bucket = null; }}>{#each config.categories.filter((c) => !c.system && (!c.archived || c.id === original.category_id)) as c}<option value={c.id}>{c.name}</option>{/each}</select></label>
@@ -64,8 +66,8 @@
 		<span class="legend">体验<small>可多选</small></span>
 		<div class="chips">{#each elements as [id, name]}<button aria-pressed={draft.elements.includes(id)} onclick={() => draft.elements = draft.elements.includes(id) ? draft.elements.filter((v) => v !== id) : [...draft.elements, id]}>{name}</button>{/each}</div>
 	</div>
-	<TagSelect kind="person" tags={config.tags} selected={draft.people} change={(ids) => draft.people = ids} {created} {offline} bind:busy={addingPerson}/>
-	<TagSelect kind="place" tags={config.tags} selected={draft.location ? [draft.location] : []} change={(ids) => draft.location = ids[0] ?? null} {created} {offline} bind:busy={addingPlace}/>
+	<TagSelect kind="person" tags={config.tags} usage={config.tag_usage} selected={draft.people} change={(ids) => draft.people = ids} {created} {offline} bind:busy={addingPerson}/>
+	<TagSelect kind="place" tags={config.tags} usage={config.tag_usage} selected={draft.location ? [draft.location] : []} change={(ids) => draft.location = ids[0] ?? null} {created} {offline} bind:busy={addingPlace}/>
 	<label>一句话细节<textarea bind:value={draft.note} maxlength="5000" rows="2" placeholder="记下一个值得留住的瞬间"></textarea></label>
 
 	<div class="more">
@@ -92,7 +94,7 @@
 	<div class="sheet-foot"><button class="btn sm block" disabled={blocked || !draft.title.trim() || !validTime} onclick={save}>保存复盘</button></div>
 </div>
 <style>
-	.review { display: grid; gap: 14px; }
+	.review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 	label, .group { display: grid; gap: 6px; font-size: 13px; color: var(--muted); min-width: 0; }
 	.legend { display: flex; justify-content: space-between; align-items: baseline; }
 	.legend small { font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -100,7 +102,7 @@
 	textarea { resize: vertical; field-sizing: content; min-height: 66px; }
 	input:focus-visible, select:focus-visible, textarea:focus-visible { border-color: var(--ink); background: var(--card); outline: 1px solid var(--ink); }
 	.span { margin-top: -8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-	.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end; }
+	.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: end; }
 	.scores { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; }
 	.scores button { height: 40px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line); color: var(--ink); font-variant-numeric: tabular-nums; transition: background-color var(--dur-fast), color var(--dur-fast); }
 	.seg { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
@@ -118,6 +120,6 @@
 	.mix svg { width: 104px; height: 84px; touch-action: none; overflow: visible; } .axes { flex: 1; min-width: 150px; }
 	.axes label { display: grid; align-items: center; grid-template-columns: auto 1fr 4ch; font-size: 13px; gap: 4px; }
 	.axes input { min-height: 28px; padding: 0; accent-color: var(--ink); } output { text-align: right; font-variant-numeric: tabular-nums; }
-	p { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+	p { font-size: 13px; color: var(--muted); margin: 0 0 8px; overflow-wrap: anywhere; }
 	@media (max-width: 380px) { .scores { grid-template-columns: repeat(5, 1fr); } }
 </style>

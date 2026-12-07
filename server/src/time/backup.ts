@@ -15,8 +15,8 @@ export function exportTime(db: DatabaseSync) {
 export function restoreTime(db: DatabaseSync, time: z.infer<typeof timeBackup>) {
 	db.exec('DELETE FROM time_entry; DELETE FROM time_tag');
 	if (time.categories) restoreCategories(db, time.categories);
-	const insert = db.prepare('INSERT INTO time_tag(id,kind,name,description) VALUES(?,?,?,?)');
-	for (const t of time.tags) insert.run(t.id,t.kind,t.name,t.description);
+	const insert = db.prepare('INSERT INTO time_tag(id,kind,name,description,archived) VALUES(?,?,?,?,?)');
+	for (const t of time.tags) insert.run(t.id,t.kind,t.name,t.description,Number(t.archived));
 	for (const e of time.entries) writeEntry(db,e);
 	const { unit_min,sleep_start,sleep_end } = time.settings;
 	db.prepare('UPDATE time_settings SET unit_min=?,sleep_start=?,sleep_end=? WHERE id=1').run(unit_min,sleep_start,sleep_end);

@@ -11,25 +11,33 @@ export interface Category {
 export type CategoryInput = Pick<Category, 'name' | 'color' | 'bucket' | 'titles'> & { weights?: number[]; archived?: boolean };
 export const BUCKETS: Record<Bucket, string> = { discretionary: '可支配', necessary: '必要事务', sleep: '睡眠', stolen: '被偷走' };
 export interface Prefs { unit_min: number; sleep_start: number; sleep_end: number }
-export interface Tag { id: string; kind: 'person' | 'place'; name: string; description: string }
-export interface Config { today: string; time_zone?: string; settings: Prefs; categories: Category[]; tags: Tag[] }
+export interface Tag { id: string; kind: 'person' | 'place'; name: string; description: string; archived?: boolean }
+export type TagUsage = Record<string, number>;
+export interface Config { today: string; time_zone?: string; settings: Prefs; categories: Category[]; tags: Tag[]; tag_usage?: TagUsage }
+export const TAG_LABELS = { person: '人物', place: '地点' } as const;
+const byName = new Intl.Collator('zh-CN', { numeric: true });
+export const compareTagNames = (a: Tag, b: Tag) => byName.compare(a.name, b.name);
+export const matchesTag = (tag: Tag, query: string) => [tag.name, tag.description].some(text => text.toLowerCase().includes(query));
 export interface Entry {
 	id: string; date: string; start_min: number; duration_min: number; category_id: string; title: string;
 	bucket: Bucket | null; task_id: string | null; happiness: number | null; custom_weights: number[] | null;
 	meaning: Meaning | null; elements: string[]; people: string[]; location: string | null; note: string; reviewed_at: string | null;
 	created_at: string; updated_at: string;
+	source_ref?: string | null;
 }
+export type NewEntry = Pick<Entry, 'date' | 'start_min' | 'duration_min' | 'title' | 'category_id'> & Partial<Pick<Entry, 'bucket' | 'task_id' | 'happiness'>>;
 type Point = Pick<Entry,'id'|'title'|'date'|'meaning'> & { happiness:number };
 export interface Summary {
 	buckets: Record<Bucket,number>; spectrum: number[]; total_min: number; days:number; target_days:number;
 	highest:Point|null; lowest:Point|null; high:Point[]; low:Point[]; points:Point[]; tags:(Tag & { count:number; average:number })[];
 }
-function changedDates<T>(value: T, dates: string[]): T {
-	if (dates.length) invalidateJournal({type:'dates',dates:[...new Set(dates)]});
+function changedDates<T>(value: T, dates: string[], tagUsage = false): T {
+	if (dates.length) invalidateJournal({type:'dates',dates:[...new Set(dates)],tagUsage});
 	return value;
 }
+const hasTags = (e: Entry) => e.people.length > 0 || e.location !== null;
 function changedEntries(entries: Entry[]) {
-	return changedDates(entries,entries.map((e) => e.date));
+	return changedDates(entries,entries.map((e) => e.date),entries.some(hasTags));
 }
 function changedConfig<T>(value: T): T {
 	invalidateJournal({ type: 'config' });
@@ -47,18 +55,20 @@ export const time = {
 	entries: (date:string) => req<Entry[]>('GET','/time/entries?date='+date),
 	stats: (from:string,to:string) => req<Summary>('GET','/time/stats?from='+from+'&to='+to),
 	suggestions: (id:string) => req<string[]>('GET','/time/suggestions?category_id='+encodeURIComponent(id)),
-	add: (data:Partial<Entry> & {source_ref?:string}) => req<Entry[]>('POST','/time/entries',data).then(changedEntries),
 	patch: (e:Entry, data:Partial<Entry>) => req<Entry>('PATCH','/time/entries/'+e.id,data,e.updated_at)
-		.then((updated) => changedDates(updated,[e.date,updated.date])),
+		.then((updated) => changedDates(updated,[e.date,updated.date],updated.location !== e.location ||
+			updated.people.length !== e.people.length || updated.people.some(id => !e.people.includes(id)))),
 	split: (e:Entry, at:number) => req<Entry[]>('POST','/time/entries/'+e.id+'/split',{split_at_min:at},e.updated_at).then(changedEntries),
-	remove: (e:Entry) => req<void>('DELETE','/time/entries/'+e.id,undefined,e.updated_at).then(() => changedDates(undefined,[e.date])),
+	remove: (e:Entry) => req<void>('DELETE','/time/entries/'+e.id,undefined,e.updated_at).then(() => changedDates(undefined,[e.date],hasTags(e))),
 	sleep: (date:string) => req<Entry[]>('POST','/time/sleep/apply?date='+date).then(changedEntries),
 	prefs: (p:Prefs) => req<Prefs>('PUT','/time/settings',p).then(changedConfig),
-	tag: (kind:Tag['kind'],name:string) => req<Tag>('POST','/time/tags',{ kind,name,description:'' }).then(changedConfig),
+	tag: (kind:Tag['kind'], name:string) => req<Tag>('POST','/time/tags',{ kind,name,description:'' }).then(changedConfig),
+	createTag: (kind: Tag['kind'], name: string, description: string) =>
+		req<Tag>('POST','/time/tags',{ kind,name,description,create_only:true }).then(changedConfig),
 	addCategory: (c:CategoryInput) => req<Category>('POST','/time/categories',c).then(changedStats),
 	saveCategory: (id:string,c:CategoryInput) => req<Category>('PUT','/time/categories/'+id,c).then(changedStats),
 	removeCategory: (id:string) => req<{category:Category|null}>('DELETE','/time/categories/'+id).then(changedStats),
-	editTag: (tag:Tag,name:string,description:string) => req<void>('PATCH','/time/tags/'+tag.id,{name,description})
+	editTag: (tag:Tag,name:string,description:string,archived:boolean) => req<void>('PATCH','/time/tags/'+tag.id,{name,description,archived})
 		.then(() => invalidateJournal({type:'config',summaries:true}))
 };
 export const clock = (m:number) => [Math.floor(m/60),m%60].map((v) => String(v).padStart(2,'0')).join(':');
