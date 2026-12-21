@@ -43,7 +43,7 @@ test('断网时保留已打开的复盘草稿，重连后可以保存', async ({
 	const day = dayNumber(info.project.name,6);
 	await seed(page,day,'散步后复盘');
 	await page.goto('/time?date='+day+'&view=review');
-	await page.getByRole('button',{name:/散步后复盘/}).click();
+	await page.getByRole('region',{name:'逐段复盘'}).getByRole('button',{name:/散步后复盘/}).click();
 	const sheet = page.getByRole('dialog',{name:'时间块复盘'});
 	const note = sheet.getByLabel('一句话细节');
 	const save = sheet.getByRole('button',{name:'保存复盘'});

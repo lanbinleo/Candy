@@ -3,7 +3,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { conflict, badRequest, notFound } from '../lib/errors.ts';
 import { nowISO } from '../lib/time.ts';
 import { day, entryFields, parse, prefsSchema, type Entry, type Input, type Tag } from './model.ts';
-import { findCategory } from './categories.ts';
+import { findCategory, SKIPPED } from './categories.ts';
 
 function unpack(row: Record<string, SQLOutputValue>): Entry {
 	const { data, ...base } = row;
@@ -20,11 +20,36 @@ export function one(db: DatabaseSync, id: string, expected?: string) {
 	if (expected && expected !== e.updated_at) throw conflict('STALE', '这段记录已更新，请关闭并刷新后再编辑');
 	return e;
 }
+export function reviewSuggestions(db: DatabaseSync, entry: Entry) {
+	const choices: {label:string; people:string[]; location:string}[] = [];
+	const previousRow = db.prepare('SELECT * FROM time_entry WHERE date=? AND start_min+duration_min=?')
+		.get(entry.date,entry.start_min);
+	if (previousRow) {
+		const previous = unpack(previousRow);
+		const bucket = previous.bucket ?? findCategory(db,previous.category_id)?.bucket;
+		if (previous.category_id !== SKIPPED && bucket !== 'sleep' && previous.people.length && previous.location) {
+			choices.push({label:'同上一段',people:previous.people,location:previous.location});
+		}
+	}
+	const last = db.prepare(`
+		SELECT data FROM time_entry
+		WHERE (date,start_min)<(?,?) AND json_extract(data,'$.title')=?
+			AND json_array_length(data,'$.people')>0 AND json_extract(data,'$.location') IS NOT NULL
+		ORDER BY date DESC,start_min DESC LIMIT 1
+	`).get(entry.date,entry.start_min,entry.title);
+	if (last) {
+		const {people,location} = JSON.parse(String(last.data)) as {people:string[];location:string};
+		const same = choices.some(c => c.location === location && c.people.length === people.length && c.people.every(id => people.includes(id)));
+		if (!same) choices.push({label:'上次「'+entry.title+'」',people,location});
+	}
+	return choices;
+}
+
 export function tags(db: DatabaseSync) {
 	return db.prepare('SELECT * FROM time_tag ORDER BY kind,name').all().map(asTag);
 }
 export function asTag(row: Record<string, SQLOutputValue>): Tag {
-	return { ...row, archived: Boolean(row.archived) } as Tag;
+	return { ...row, archived: Boolean(row.archived), self: Boolean(row.self) } as Tag;
 }
 export function tagUsage(db: DatabaseSync): Record<string, number> {
 	const rows = db.prepare(`

@@ -34,7 +34,7 @@ test.beforeEach(async ({ page }, info) => {
 	await login(page);
 });
 
-test('保存先显示下一段，慢服务器响应不阻塞录入', async ({ page }) => {
+test('完成页等待指定记录上传确认后打开复盘', async ({ page }) => {
 	const date = '2024-08-12';
 	const title = '慢网立即保存';
 	let release!: () => void;
@@ -50,13 +50,13 @@ test('保存先显示下一段，慢服务器响应不阻塞录入', async ({ pa
 	const sheet = await beginCapture(page, date, title);
 	await saveCapture(sheet);
 	await requestStarted;
-	await expect(page.getByLabel('开始时间')).toHaveValue('00:20');
-	await sheet.getByRole('button', { name: '关闭' }).tap();
-	await expect(page.getByRole('button', { name: new RegExp(title) })).toBeVisible();
+	await sheet.getByRole('button',{name:'接着复盘这一段'}).click();
+	await expect(sheet.getByRole('button',{name:'同步中…'})).toBeDisabled();
 	expect(await serverEntries(page, date)).toEqual([]);
 	const pendingKey = await page.evaluate(() => Object.keys(localStorage).find(key => key.startsWith('candy-capture:')));
 	expect(pendingKey).toBeTruthy();
 	release();
+	await expect(page.getByRole('dialog',{name:'时间块复盘'}).getByLabel('事件名')).toHaveValue(title);
 	await expect.poll(async () => (await serverEntries(page, date)).length).toBe(1);
 	await expect.poll(() => page.evaluate(key => localStorage.getItem(key), pendingKey!)).toBeNull();
 });
@@ -70,6 +70,8 @@ test('离线录入刷新后保留，并在恢复连接后自动同步一次', as
 	await context.setOffline(true);
 	const sheet = await beginCapture(page, date, title);
 	await saveCapture(sheet);
+	await expect(sheet.getByRole('button',{name:'联网后可复盘'})).toBeDisabled();
+	await page.getByRole('button',{name:/记下一段/}).click();
 	await expect(page.getByLabel('开始时间')).toHaveValue('00:20');
 	await sheet.getByRole('button', { name: '关闭' }).tap();
 	await expect(page.getByRole('button', { name: new RegExp(title) })).toBeVisible();
@@ -92,6 +94,7 @@ test('服务器拒绝时仍保留本机记录，手动重试后上传', async ({
 	});
 	const sheet = await beginCapture(page, date, title);
 	await saveCapture(sheet);
+	await expect(sheet.getByRole('button',{name:'时段需要重新选择'})).toBeDisabled();
 	await sheet.getByRole('button', { name: '关闭' }).tap();
 	const failure = page.getByRole('alert').filter({ hasText: title });
 	await expect(failure).toContainText('时段需要重新选择');
@@ -111,6 +114,7 @@ test('跨夜记录在服务器收到了请求但回执丢失时，两天都只�
 	}, { times: 1 });
 	const sheet = await beginCapture(page, first, title, '23:50');
 	await saveCapture(sheet);
+	await page.getByRole('button',{name:/记下一段/}).click();
 	await expect(sheet.getByLabel('开始时间')).toHaveValue('00:10');
 	await sheet.getByRole('button', { name: '关闭' }).tap();
 	await expect(page.getByLabel('记录日期')).toHaveValue(second);
@@ -120,4 +124,26 @@ test('跨夜记录在服务器收到了请求但回执丢失时，两天都只�
 	expect(await serverEntries(page, first)).toMatchObject([{ title, start_min: 1430, duration_min: 10 }]);
 	expect(await serverEntries(page, second)).toMatchObject([{ title, start_min: 0, duration_min: 10 }]);
 	await expect(page.getByRole('button', { name: /00:00 00:10 跨夜阅读/ })).toBeEnabled();
+});
+
+test('末段完成页支持 R、同步超时后重试及 Esc 关闭',async({page})=>{
+	const date='2024-08-18';
+	let release!:()=>void;
+	const hold=new Promise<void>(resolve=>release=resolve);
+	await page.route('**/api/time/entries',async route=>{
+		if(route.request().method()==='POST') await hold;
+		await route.continue();
+	});
+	try {
+		const sheet=await beginCapture(page,date,'末段','23:40');
+		await saveCapture(sheet);
+		await expect(sheet.getByRole('button',{name:/记下一段/})).toHaveCount(0);
+		await expect(sheet.getByRole('button',{name:'完成',exact:true})).toBeFocused();
+		await page.keyboard.press('r');
+		await expect(sheet.getByRole('button',{name:'同步中…'})).toBeDisabled();
+		await expect(sheet.getByText('还在同步，稍后在列表里复盘')).toBeVisible({timeout:12000});
+		await expect(sheet.getByRole('button',{name:'接着复盘这一段'})).toBeEnabled();
+		await page.keyboard.press('Escape');
+		await expect(sheet).toHaveCount(0);
+	} finally { release(); }
 });

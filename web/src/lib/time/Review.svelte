@@ -1,12 +1,18 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { errorText } from '#lib/api.ts';
-	import { clock, minute, duration, entryColor, time, BUCKETS, type Entry, type Config, type Tag } from './client.ts';
+	import { clock, minute, duration, entryColor, time, BUCKETS, type ReviewSuggestion, type Entry, type Config, type Tag } from './client.ts';
 	import TagSelect from './TagSelect.svelte';
 	import TaskLink from './TaskLink.svelte';
-	let { entry, config, done, created, offline = false, busy = $bindable(false), dirty = $bindable(false) }: {
-		entry: Entry; config: Config; done: () => void; created: (tag: Tag) => void; offline?: boolean; busy?: boolean; dirty?: boolean;
+	let { entry, config, done, created, remaining, offline = false, busy = $bindable(false), dirty = $bindable(false) }: {
+		entry: Entry; config: Config; done: (saved?:Entry) => void; remaining?:number; created: (tag: Tag) => void; offline?: boolean; busy?: boolean; dirty?: boolean;
 	} = $props();
+	let form: HTMLDivElement;
+	onMount(() => {
+		const dialog = form.closest('dialog');
+		if (form.parentElement) form.parentElement.scrollTop = 0;
+		dialog?.querySelector<HTMLElement>('h2')?.focus({preventScroll:true});
+	});
 	const original = untrack(() => structuredClone($state.snapshot(entry)));
 	let draft = $state<Entry>(structuredClone(original));
 	let start = $state(clock(original.start_min));
@@ -23,13 +29,22 @@
 	const meanings = [['negative', '消耗'], ['neutral', '中性'], ['high', '高意义']] as const;
 	$effect(() => { dirty = start !== clock(original.start_min) || JSON.stringify($state.snapshot(draft)) !== JSON.stringify(original); });
 
-	async function run(action: () => Promise<unknown>) {
+	let suggestions = $state<ReviewSuggestion[]>([]);
+	const needsSuggestions = $derived(!draft.people.length || !draft.location);
+	$effect(() => {
+		if (offline || !needsSuggestions) return;
+		let active = true;
+		time.reviewSuggestions(entry.id).then(rows => { if (active) suggestions = rows; }).catch(() => {});
+		return () => { active = false; };
+	});
+
+	async function run(action: () => Promise<Entry | Entry[] | void>) {
 		if (blocked) return; busy = true; error = '';
-		try { await action(); dirty = false; done(); } catch (e) { error = errorText(e); } finally { busy = false; }
+		try { const saved = await action(); dirty = false; done(saved && !Array.isArray(saved) ? saved : undefined); } catch (e) { error = errorText(e); } finally { busy = false; }
 	}
 	function save() {
 		const { title, task_id, duration_min, category_id, bucket, custom_weights, happiness, meaning, elements, people, location, note } = draft;
-		return run(() => time.patch(entry, { title, task_id, start_min: minute(start), duration_min, category_id, bucket, custom_weights, happiness, meaning, elements, people, location, note, reviewed_at: new Date().toISOString() }));
+		return run(() => time.patch(entry, { title, task_id, start_min: minute(start), duration_min, category_id, bucket, custom_weights, happiness, meaning, elements, people, location, note }));
 	}
 	function mix(e: PointerEvent) {
 		const svg = e.currentTarget as SVGSVGElement;
@@ -45,7 +60,7 @@
 		draft.custom_weights = w.map((v, i) => i === index ? next : (1 - next) * (other ? v / other : .5));
 	}
 </script>
-<div class="review">
+<div class="review" bind:this={form}>
 	{#if offline}<div class="notice" role="status">已离线，可以继续填写，联网后再保存。</div>{/if}
 	<label>事件名<input bind:value={draft.title} maxlength="500"/></label>
 	<TaskLink value={draft.task_id} change={task => draft.task_id = task?.id ?? null} showDetails/>
@@ -66,6 +81,9 @@
 		<span class="legend">体验<small>可多选</small></span>
 		<div class="chips">{#each elements as [id, name]}<button aria-pressed={draft.elements.includes(id)} onclick={() => draft.elements = draft.elements.includes(id) ? draft.elements.filter((v) => v !== id) : [...draft.elements, id]}>{name}</button>{/each}</div>
 	</div>
+	{#if needsSuggestions && suggestions.length}
+		<div class="chips">{#each suggestions as s}<button onclick={() => { draft.people = [...s.people]; draft.location = s.location; }}>{s.label}：{[...s.people,s.location].map(id => config.tags.find(t => t.id === id)?.name).filter(Boolean).join(' · ')}</button>{/each}</div>
+	{/if}
 	<TagSelect kind="person" tags={config.tags} usage={config.tag_usage} selected={draft.people} change={(ids) => draft.people = ids} {created} {offline} bind:busy={addingPerson}/>
 	<TagSelect kind="place" tags={config.tags} usage={config.tag_usage} selected={draft.location ? [draft.location] : []} change={(ids) => draft.location = ids[0] ?? null} {created} {offline} bind:busy={addingPlace}/>
 	<label>一句话细节<textarea bind:value={draft.note} maxlength="5000" rows="2" placeholder="记下一个值得留住的瞬间"></textarea></label>
@@ -91,9 +109,10 @@
 		</details>
 	</div>
 	{#if error}<div role="alert" class="notice warn">{error}</div>{/if}
-	<div class="sheet-foot"><button class="btn sm block" disabled={blocked || !draft.title.trim() || !validTime} onclick={save}>保存复盘</button></div>
+	<div class="sheet-foot">{#if remaining !== undefined}<small>还剩 {remaining} 段</small>{/if}<button class="btn sm block" disabled={blocked || !draft.title.trim() || !validTime} onclick={save}>保存复盘</button></div>
 </div>
 <style>
+	.sheet-foot small { white-space:nowrap; }
 	.review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 	label, .group { display: grid; gap: 6px; font-size: 13px; color: var(--muted); min-width: 0; }
 	.legend { display: flex; justify-content: space-between; align-items: baseline; }

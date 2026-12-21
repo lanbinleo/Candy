@@ -109,6 +109,12 @@ a { color: inherit; text-decoration: none; }
 .btn.sm { height: 44px; padding: 0 16px; font-size: 14px; }
 .btn.block { width: 100%; }
 
+.quick-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.quick-entry > :is(input, textarea) { flex: 1; min-width: 0; height: 46px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); padding: 0 16px; font-size: 16px; outline: none; }
+.quick-entry > :is(input, textarea):focus { border-color: var(--pink); }
+.quick-entry > .submit { width: 46px; height: 46px; border-radius: 50%; background: var(--pink); color: var(--on-pink); display: grid; place-items: center; flex: none; }
+.quick-entry > .submit:disabled { opacity: .45; }
+
 .filter-chip { height: 32px; padding: 0 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); font-size: 13px; color: var(--muted); flex: none; }
 .filter-chip[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
 .filter-chip { transition: color var(--dur-fast), background-color var(--dur-fast), border-color var(--dur-fast); }

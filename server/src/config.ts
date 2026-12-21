@@ -10,6 +10,7 @@ export const INSECURE_COOKIE = env('CANDY_INSECURE_COOKIE', '0') === '1';
 export const PASSWORD_HASH = env('CANDY_PASSWORD_HASH', '');
 /** Agent 专用静态 Token（Authorization: Bearer xxx）；留空则禁用 */
 export const AGENT_TOKEN = env('CANDY_AGENT_TOKEN', '');
+export const DEEPSEEK_API_KEY = env('DEEPSEEK_API_KEY', '').trim();
 export const PUBLIC_DIR = env('CANDY_PUBLIC', './public');
 export const SESSION_DAYS = 30;
 export const SESSION_SLIDE_DAYS = 15;

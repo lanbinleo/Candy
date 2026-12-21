@@ -6,7 +6,7 @@ declare global {
 		// interface Locals {}
 		// interface PageData {}
 		interface PageState {
-			journalDialog?: { kind: 'capture' | 'gap' | 'review'; date: string; start: number; id?: string };
+			journalDialog?: { kind: 'capture' | 'gap' | 'review' | 'done'; date: string; start: number; id?: string; saved?: import('./lib/time/client.ts').Entry; key?:string; firstStart?:number };
 			taskSheet?: string;
 		}
 		// interface Platform {}

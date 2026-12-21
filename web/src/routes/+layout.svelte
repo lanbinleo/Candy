@@ -21,13 +21,13 @@
 	const nav = [
 		{ href: '/', label: '清单', paths: ['M5 6.5h14', 'M5 12h14', 'M5 17.5h9'] },
 		{ href: '/time', label: '日迹', paths: ['M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18', 'M12 7v5l3 2'] },
+		{ href: '/assistant', label: 'AI', paths: ['M12 3v4', 'M12 17v4', 'M3 12h4', 'M17 12h4', 'm5.6 5.6 2.8 2.8', 'm15.6 15.6 2.8 2.8', 'm18.4 5.6-2.8 2.8', 'm8.4 15.6-2.8 2.8'] },
 		{ href: '/jar', label: '糖果罐', paths: ['M8 4h8', 'M7 4v2.5L5.5 9v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V9L17 6.5V4', 'M9 14.5h.01', 'M13.5 15.5h.01', 'M11.5 12h.01'] },
-		{ href: '/done', label: '已完成', paths: ['M20 6 9.5 17 4 11.5'] },
 		{ href: '/settings', label: '设置', paths: ['M4 8h8', 'M17.5 8H20', 'M4 16h2.5', 'M12 16h8', 'M15 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z', 'M9.5 13.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z'] }
 	];
 
 	const isLogin = $derived(page.url.pathname === '/login');
-	const active = (href: string) => (href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href));
+	const active = (href: string) => (href === '/' ? page.url.pathname === '/' : href === '/jar' ? page.url.pathname.startsWith('/jar') || page.url.pathname === '/done' : page.url.pathname.startsWith(href));
 
 	// 初始化必须放在 untrack 里：store.init() 内部会读 store.syncing（$state）并写它，
 	// 若被 $effect 追踪，这个 effect 会自己失效自己，形成每秒几十次同步的死循环。
@@ -76,7 +76,7 @@
 {#if isLogin}
 	{@render children()}
 {:else if ready}
-	<div class="shell">
+	<div class="shell" class:chat={page.url.pathname === '/assistant'}>
 		<aside>
 			<div class="brand">Candy
 				<button class="theme" onclick={toggleTheme} aria-label={theme.dark ? '切换到浅色' : '切换到深色'} title={theme.dark ? '切换到浅色' : '切换到深色'}>
@@ -113,11 +113,12 @@
 		{#key page.state.taskSheet}
 			<Sheet title={sheetTask && !sheetTask.parent_id ? '任务详情' : '子任务详情'} close={closeTask} wide>
 				<TaskDetail id={page.state.taskSheet} open={openTask} removed={closeTask} />
+				<Toast />
 			</Sheet>
 		{/key}
 	{/if}
 {/if}
-{#if !isLogin}<Toast />{/if}
+{#if !isLogin && !page.state.taskSheet}<Toast />{/if}
 
 <style>
 	.shell { min-height: 100dvh; }
@@ -144,5 +145,14 @@
 		aside .sync { display: flex; margin-top: auto; padding: 0 14px; }
 		.sync.top { display: none; }
 		main { margin-left: calc(220px + max(0px, (100vw - 220px - 960px) / 2)); margin-right: auto; padding: 40px 40px 60px; }
+	}
+	/* 聊天只滚动消息区，底栏连同安全区按实际高度占位。 */
+	.chat { height: 100dvh; display: flex; flex-direction: column-reverse; }
+	.chat main { width: 100%; flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 10px; }
+	@media (max-width: 899px) {
+		.chat aside { position: relative; flex: none; }
+	}
+	@media (min-width: 900px) {
+		.chat main { width: calc(100% - 220px); padding-bottom: 24px; }
 	}
 </style>

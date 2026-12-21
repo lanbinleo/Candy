@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import TaskNode from '#lib/TaskNode.svelte';
+	import VoiceInput from '#lib/VoiceInput.svelte';
 	import type { Task } from '#lib/api.ts';
 	import { dayOf } from '#lib/stats.ts';
 	import { store } from '#lib/store.svelte.ts';
@@ -56,9 +57,10 @@
 		</button>
 	</header>
 
-	<div class="quick">
+	<div class="quick-entry">
 		<input data-testid="quick-add" placeholder="记一件事…" bind:value={text} onkeydown={(e) => e.key === 'Enter' && !e.isComposing && add()} />
-		<button class="add-btn" data-testid="quick-submit" disabled={!text.trim()} onclick={add} aria-label="添加">
+		<VoiceInput />
+		<button class="submit" data-testid="quick-submit" disabled={!text.trim()} onclick={add} aria-label="添加">
 			<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
 		</button>
 	</div>
@@ -123,11 +125,6 @@
 	.head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 0; }
 	.head .date { margin-top: 4px; }
 	.head .fold { width: 36px; height: 36px; background: transparent; }
-	.quick { display: flex; gap: 8px; }
-	.quick input { flex: 1; min-width: 0; height: 46px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); padding: 0 16px; font-size: 16px; outline: none; }
-	.quick input:focus { border-color: var(--pink); }
-	.add-btn { width: 46px; height: 46px; border-radius: 50%; background: var(--pink); color: var(--on-pink); display: grid; place-items: center; flex: none; }
-	.add-btn:disabled { opacity: .45; }
 	.empty { text-align: center; padding: 28px 12px; }
 	.section-fold { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 2px; text-align: left; }
 	.section-fold .h2 { margin: 0; }

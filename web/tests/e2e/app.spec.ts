@@ -185,8 +185,9 @@ test('已完成页按日期分组展示完成任务', async ({ page }) => {
 	await (await rowOf(page, t)).getByTestId('check').click();
 	await expect(page.getByTestId('toast')).toBeVisible();
 
-	await page.getByRole('link', { name: '已完成' }).click();
-	await expect(page).toHaveURL(/\/done$/);
+	await page.getByRole('link', { name: '糖果罐' }).click();
+	await page.getByRole('button', { name: '已完成', exact: true }).click();
+	await expect(page).toHaveURL(/\/jar\?tab=done$/);
 	await expect(page.getByText(t)).toBeVisible();
 	// 日期分组标题（如 12 / 03）与数量徽标
 	await expect(page.locator('.date').first()).toBeVisible();
@@ -309,7 +310,8 @@ test('离线时切换页面仍能看到本地数据', async ({ page, context }) 
 	// 在页面之间来回切，全部应来自本地缓存，不依赖网络
 	await page.getByRole('link', { name: '糖果罐' }).click();
 	await expect(page.getByText('累计', { exact: true })).toBeVisible();
-	await page.getByRole('link', { name: '已完成' }).click();
+	await page.getByRole('link', { name: '糖果罐' }).click();
+	await page.getByRole('button', { name: '已完成', exact: true }).click();
 	await expect(page.getByRole('heading', { name: '已完成' })).toBeVisible();
 	await page.getByRole('link', { name: '清单' }).click();
 	await expect.poll(() => titles(page)).toContain(t);

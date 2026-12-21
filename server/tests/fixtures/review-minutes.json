@@ -1,0 +1,92 @@
+[
+  {
+    "company": "alone",
+    "score": 4,
+    "count": 1,
+    "minutes": 16
+  },
+  {
+    "company": "alone",
+    "score": 5,
+    "count": 2,
+    "minutes": 32
+  },
+  {
+    "company": "alone",
+    "score": 6,
+    "count": 13,
+    "minutes": 292
+  },
+  {
+    "company": "alone",
+    "score": 7,
+    "count": 20,
+    "minutes": 471
+  },
+  {
+    "company": "alone",
+    "score": 8,
+    "count": 4,
+    "minutes": 132
+  },
+  {
+    "company": "alone",
+    "score": 9,
+    "count": 1,
+    "minutes": 60
+  },
+  {
+    "company": "none",
+    "score": 4,
+    "count": 1,
+    "minutes": 40
+  },
+  {
+    "company": "none",
+    "score": 6,
+    "count": 4,
+    "minutes": 64
+  },
+  {
+    "company": "none",
+    "score": 7,
+    "count": 9,
+    "minutes": 188
+  },
+  {
+    "company": "together",
+    "score": 3,
+    "count": 1,
+    "minutes": 20
+  },
+  {
+    "company": "together",
+    "score": 5,
+    "count": 1,
+    "minutes": 10
+  },
+  {
+    "company": "together",
+    "score": 6,
+    "count": 1,
+    "minutes": 20
+  },
+  {
+    "company": "together",
+    "score": 7,
+    "count": 6,
+    "minutes": 164
+  },
+  {
+    "company": "together",
+    "score": 8,
+    "count": 9,
+    "minutes": 373
+  },
+  {
+    "company": "together",
+    "score": 9,
+    "count": 7,
+    "minutes": 223
+  }
+]

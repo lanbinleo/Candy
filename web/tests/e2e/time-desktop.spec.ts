@@ -47,6 +47,8 @@ test('缩短动画时保留完整键盘连录，0 保存十分', async ({page}) 
 	await page.keyboard.press('Enter');
 	await page.keyboard.press('0');
 	await page.keyboard.press('Enter');
+	await expect(sheet.getByRole('button',{name:/记下一段/})).toBeFocused();
+	await page.keyboard.press('Enter');
 	await expect(sheet.getByLabel('开始时间')).toHaveValue('00:40');
 	await sheet.getByRole('button',{name:'关闭'}).press('Enter');
 	await expect(sheet).toHaveCount(0);

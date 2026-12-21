@@ -9,7 +9,9 @@
 	const chain = $derived.by(() => {
 		const out = [];
 		let p = t?.parent_id ? store.tasks[t.parent_id] : null;
-		while (p) {
+		const seen=new Set([id]);
+		while (p && !seen.has(p.id)) {
+			seen.add(p.id);
 			out.unshift(p);
 			p = p.parent_id ? store.tasks[p.parent_id] : null;
 		}

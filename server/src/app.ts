@@ -18,11 +18,13 @@ import {
 	verifyPassword,
 	COOKIE
 } from './auth.ts';
-import { PUBLIC_DIR } from './config.ts';
+import { DEEPSEEK_API_KEY, PUBLIC_DIR } from './config.ts';
+import { MAX_AUDIO_BYTES, voiceRoutes } from './voice.ts';
 import { errorResponse } from './lib/errors.ts';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { routes } from './routes.ts';
 import { timeRoutes } from './time/routes.ts';
+import { assistantRoutes } from './assistant.ts';
 
 const CSP = [
 	"default-src 'self'",
@@ -57,11 +59,16 @@ export function createApp(db: DatabaseSync) {
 		}
 	});
 
-	// 完整备份可超过普通 API 的请求体限制。
+	// 完整备份和录音各自限制大小。
 	const tooLarge = (c: any) => c.json({ error: { code: 'TOO_LARGE', message: '请求体过大' } }, 413);
 	const apiLimit = bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge });
 	const backupLimit = bodyLimit({ maxSize: 64 * 1024 * 1024, onError: tooLarge });
-	app.use('/api/*', (c,next) => (c.req.path === '/api/import' ? backupLimit : apiLimit)(c,next));
+	const audioLimit = bodyLimit({ maxSize: MAX_AUDIO_BYTES, onError: tooLarge });
+	app.use('/api/*', (c, next) => {
+		if (c.req.path === '/api/import') return backupLimit(c, next);
+		if (c.req.path === '/api/voice' || c.req.path === '/api/voice/transcribe') return audioLimit(c, next);
+		return apiLimit(c, next);
+	});
 	app.use('/api/auth/login', bodyLimit({ maxSize: 10 * 1024, onError: tooLarge }));
 
 	// CSRF：同源检查（有 Origin 时必须与请求 Host 一致）
@@ -115,7 +122,9 @@ export function createApp(db: DatabaseSync) {
 	app.get('/api/auth/me', (c) => c.body(null, 204));
 
 	app.route('/api', routes(db));
+	app.route('/api/voice', voiceRoutes(DEEPSEEK_API_KEY));
 	app.route('/api/time', timeRoutes(db));
+	app.route('/api/assistant', assistantRoutes(db));
 	// 未命中的 API 路径返回 JSON 404，不要落到静态托管去返回 index.html
 	app.all('/api/*', (c) => c.json({ error: { code: 'NOT_FOUND', message: '接口不存在' } }, 404));
 

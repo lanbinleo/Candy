@@ -27,6 +27,12 @@ export interface Task {
 export type Fields = Partial<Pick<Task, 'parent_id' | 'pos' | 'title' | 'status' | 'tier' | 'flag' | 'note' | 'source' | 'source_ref' | 'created_at' | 'completed_at' | 'deleted_at'>>;
 export interface Change { id: string; updated_at: string; fields: Fields }
 export interface SyncResult { rev: number; tasks: Task[] }
+export interface VoiceTask { title: string; tier: number; subtasks: string[]; question: string }
+export interface VoiceResult { task: VoiceTask | null; transcript?: string }
+export interface AssistantMessage { id:string; role:'user'|'assistant'|'system'|'tool'; content:string; kind:string; meta:Record<string, any>; created_at:string }
+export interface AssistantApproval { id:string; created_at:string; actions:{name:string;description:string;args?:{title?:string;content?:string;subtasks?:(string|{title:string;subtasks?:string[]})[];source_at?:string}}[] }
+export interface AssistantPlan { id:string;date:string;start_min:number;duration_min:number;title:string;task_id:string|null;status:'planned'|'done'|'cancelled';created_at:string }
+export interface AssistantState { time_zone?:string; enabled:boolean; messages:AssistantMessage[]; approvals:AssistantApproval[]; memory:{content:string;version:number;updated_at:string}; settings:Record<string,any>; plans:AssistantPlan[] }
 
 export interface Candy { id: string; title: string; tier: number | null; subs: number; completed_at: string }
 export interface Stats {
@@ -45,12 +51,13 @@ export class ApiError extends Error {
 	constructor(public status: number, public code: string, message: string) { super(message); }
 }
 
-export async function req<T>(method: string, path: string, body?: unknown, expected?: string): Promise<T> {
+export async function req<T>(method: string, path: string, body?: unknown, expected?: string, signal?: AbortSignal): Promise<T> {
+	const contentType = body instanceof Blob ? body.type : 'application/json';
 	const res = await fetch('/api' + path, {
-		method,
+		method, signal,
 		credentials: 'same-origin',
-		headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(expected ? { 'If-Match':expected } : {}) },
-		body: body === undefined ? undefined : JSON.stringify(body)
+		headers: { ...(body === undefined ? {} : { 'Content-Type': contentType }), ...(expected ? { 'If-Match':expected } : {}) },
+		body: body instanceof Blob ? body : JSON.stringify(body)
 	}).catch(() => { throw new ApiError(0, 'NETWORK', '连不上服务器，检查网络后重试'); });
 	if (!res.ok) {
 		if (res.status === 401 && path !== '/auth/login') invalidateJournal({ type:'logout', expired:true });
@@ -64,6 +71,17 @@ export const api = {
 	login: (password: string) => req<void>('POST', '/auth/login', { password }),
 	logout: () => req<void>('POST', '/auth/logout').finally(() => invalidateJournal({ type:'logout' })),
 	me: () => req<void>('GET', '/auth/me'),
+	voiceConfig: () => req<{ enabled: boolean }>('GET', '/voice'),
+	voice: (audio: Blob, signal: AbortSignal) => req<VoiceResult>('POST', '/voice', audio, undefined, signal),
+	voiceTranscribe: (audio: Blob, signal: AbortSignal) => req<{transcript:string}>('POST','/voice/transcribe',audio,undefined,signal),
+	assistantState: () => req<AssistantState>('GET','/assistant/state'),
+	assistantMemory: (content:string) => req<{version:number;updated_at:string}>('PATCH','/assistant/memory',{content}),
+	assistantSettings: (settings:Record<string,boolean>) => req<Record<string,any>>('PATCH','/assistant/settings',settings),
+	assistantReviewMemory: () => req<unknown>('POST','/assistant/memory/review',{}),
+	assistantProactive: () => req<{generated:boolean;id?:string;content?:string;reason?:string}>('POST','/assistant/proactive',{}),
+	assistantNew: (cancelPending:boolean) => req<void>('POST','/assistant/new',{cancelPending}),
+	assistantClear: () => req<void>('DELETE','/assistant/messages'),
+	assistantCompact: (manual=true) => req<{compacted:boolean;summary?:string;reason?:string}>('POST','/assistant/compact',{manual}),
 	pull: (since: number) => req<SyncResult>('GET', '/sync?since=' + since),
 	push: (since: number, changes: Change[]) => req<SyncResult>('POST', '/sync', { since, changes }),
 	stats: () => req<Stats>('GET', '/stats'),

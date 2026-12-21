@@ -36,9 +36,26 @@ test('迟到的常用事件不改变手指下的选项', async ({page}, info) =>
 	await page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
 	await expect(sheet.getByText('阅读', {exact: true})).toBeVisible();
 	await sheet.getByRole('button', {name: '8', exact: true}).tap();
+	await page.getByRole('button',{name:/记下一段/}).click();
 	await expect(sheet.getByLabel('开始时间')).toHaveValue('00:20');
 	const rows = await (await page.request.get('/api/time/entries?date=' + date)).json();
 	expect(rows).toMatchObject([{title: '阅读', happiness: 8, duration_min: 20}]);
+});
+
+test('历史事件排满仍显示分类预设', async ({page}, info) => {
+	test.skip(info.project.name !== 'mobile');
+	await login(page);
+	await page.goto('/time?date=2026-09-07');
+	await page.route('**/api/time/suggestions?category_id=growth', route => route.fulfill({
+		json:Array.from({length:10}, (_, index) => '历史事件 '+(index+1))
+	}));
+	await page.getByRole('button',{name:'记一段',exact:true}).tap();
+	const sheet = page.getByRole('dialog',{name:'记一段'});
+	await sheet.getByRole('button',{name:'20 分钟',exact:true}).tap();
+	await sheet.getByRole('button',{name:/思维 \/ 成长/}).tap();
+	await expect(sheet.getByRole('button',{name:'历史事件 1',exact:true})).toBeVisible();
+	await sheet.getByRole('button',{name:'阅读',exact:true}).tap();
+	await expect(sheet.getByRole('button',{name:'跳过评分，保存'})).toBeVisible();
 });
 
 test('连续快录保留一层浏览器历史，返回先关闭快录再回清单', async({page}, info)=>{
@@ -57,6 +74,7 @@ test('连续快录保留一层浏览器历史，返回先关闭快录再回清�
 		await sheet.getByRole('button',{name:/思维 \/ 成长/}).tap();
 		await sheet.getByRole('button',{name:'阅读',exact:true}).tap();
 		await sheet.getByRole('button',{name:'8',exact:true}).tap();
+		await page.getByRole('button',{name:/记下一段/}).click();
 		await expect(sheet.getByLabel('开始时间')).toHaveValue(end);
 	}
 	expect(await page.evaluate(()=>history.length)).toBe(initialLength+1);
@@ -104,10 +122,13 @@ for (const width of [320,390]) {
 		await page.getByRole('button',{name:'关闭',exact:true}).tap();
 		await nav.getByRole('link',{name:'设置',exact:true}).tap();
 		await expect(page.getByLabel('每份时长')).toBeVisible();
-		const sleep=await page.getByLabel('入睡',{exact:true}).boundingBox();
-		const wake=await page.getByLabel('起床',{exact:true}).boundingBox();
-		expect(Math.abs(wake!.y-sleep!.y)).toBeLessThan(2);
-		expect(wake!.height).toBeGreaterThanOrEqual(44);
+		const sleep=page.getByLabel('入睡',{exact:true});
+		const wake=page.getByLabel('起床',{exact:true});
+		await expect.poll(async()=>{
+			const positions=await Promise.all([sleep.boundingBox(),wake.boundingBox()]);
+			return positions.every(Boolean) ? Math.abs(positions[1]!.y-positions[0]!.y) : Infinity;
+		}).toBeLessThan(2);
+		expect((await wake.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 		const manager=page.getByRole('region',{name:'管理人物与地点'});
 		await expect(manager.getByRole('heading',{name:'管理人物与地点'})).toBeVisible();
 		await manager.getByRole('searchbox',{name:'搜索人物'}).fill(name);

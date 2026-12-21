@@ -1,5 +1,5 @@
 // 本地优先的任务仓库：缓存 + 离线队列 + 同步（见 docs/01-prd.md「同步协议」）
-import { api, ApiError, type Change, type Fields, type Task } from './api.ts';
+import { api, ApiError, type Change, type Fields, type Task, type VoiceTask } from './api.ts';
 
 const K_TASKS = 'candy-tasks';
 const K_QUEUE = 'candy-queue';
@@ -37,6 +37,7 @@ class Store {
 
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private again = false;
+	private inFlight?: Promise<void>;
 	private inited = false;
 
 	pending = $derived(this.queue.length);
@@ -54,6 +55,10 @@ class Store {
 		// 监听器存下来，卸载时能真正撤掉（否则切页面会越积越多）
 		const kick = () => void this.sync();
 		const onOnline = () => kick();
+		const onChange = (event: StorageEvent) => {
+			if (event.key === 'candy-assistant-change') kick();
+		};
+		window.addEventListener('storage', onChange);
 		const onOffline = () => (this.online = false);
 		const onVisible = () => {
 			if (document.visibilityState === 'visible') kick();
@@ -66,6 +71,7 @@ class Store {
 
 		return () => {
 			clearInterval(this.timer);
+			window.removeEventListener('storage', onChange);
 			window.removeEventListener('online', onOnline);
 			window.removeEventListener('offline', onOffline);
 			document.removeEventListener('visibilitychange', onVisible);
@@ -152,12 +158,28 @@ class Store {
 		const anchor = sibs.findIndex((s) => s.id === opts.after);
 		const index = opts.after === null ? 0 : anchor < 0 ? sibs.length : anchor + 1;
 		const pos = this.positionAt(sibs, index);
+		const id = this.insert(t, parentId, pos, tier, 'manual');
+		this.flush();
+		return id;
+	}
+
+	/** 校验过的 create_task 工具调用，父子项一起入队、持久化和推送。 */
+	addVoiceTask({ title, tier, subtasks }: VoiceTask): string {
+		const roots = this.children(null);
+		const id = this.insert(title, null, this.positionAt(roots, roots.length), tier, 'voice');
+		for (const [index, child] of subtasks.entries()) {
+			this.insert(child, id, index + 1, null, 'voice');
+		}
+		this.flush();
+		return id;
+	}
+
+	private insert(title: string, parentId: string | null, pos: number, tier: number | null, source: string) {
 		const id = uuid();
 		const ts = nowISO();
-		const fields: Fields = { parent_id: parentId, pos, title: t, status: 'todo', tier, flag: null, created_at: ts };
-		this.tasks[id] = { id, parent_id: parentId, pos, title: t, status: 'todo', tier, flag: null, note: null, source: 'manual', source_ref: null, created_at: ts, updated_at: ts, completed_at: null, deleted_at: null, rev: 0 };
-		this.queue.push({ id, updated_at: ts, fields: { ...fields, source: 'manual' } });
-		this.flush();
+		const fields = { parent_id: parentId, pos, title, status: 'todo' as const, tier, flag: null, created_at: ts, source };
+		this.tasks[id] = { id, ...fields, note: null, source_ref: null, updated_at: ts, completed_at: null, deleted_at: null, rev: 0 };
+		this.queue.push({ id, updated_at: ts, fields });
 		return id;
 	}
 
@@ -226,9 +248,11 @@ class Store {
 	remove(id: string): () => void {
 		const ids = this.subtree(id).map((t) => t.id);
 		const ts = nowISO();
-		for (const i of ids) this.mutate(i, { deleted_at: ts });
+		for (const i of ids) this.enqueue(i, { deleted_at: ts });
+		this.flush();
 		return () => {
-			for (const i of ids) this.mutate(i, { deleted_at: null });
+			for (const i of ids) this.enqueue(i, { deleted_at: null });
+			this.flush();
 		};
 	}
 
@@ -258,11 +282,16 @@ class Store {
 
 	// —— 同步 ——
 	/** 推送队列并拉增量；并发调用会合并成紧接着的下一轮 */
-	async sync() {
-		if (this.syncing) {
+	sync(): Promise<void> {
+		if (this.inFlight) {
 			this.again = true;
-			return;
+			return this.inFlight;
 		}
+		this.inFlight = this.runSync();
+		return this.inFlight;
+	}
+
+	private async runSync() {
 		this.syncing = true;
 		try {
 			do {
@@ -287,6 +316,7 @@ class Store {
 				window.location.href = '/login';
 			} else this.error = (e as Error).message;
 		} finally {
+			this.inFlight = undefined;
 			this.syncing = false;
 		}
 	}

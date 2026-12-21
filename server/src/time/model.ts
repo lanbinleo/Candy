@@ -15,7 +15,7 @@ export const prefsSchema = z.strictObject({
 const id = z.string().min(1).max(64).regex(/^[\w-]+$/);
 export const tagSchema = z.strictObject({
 	id, kind: z.enum(['person','place']), name: z.string().trim().min(1).max(80), description: z.string().max(500),
-	archived: z.boolean().default(false)
+	archived: z.boolean().default(false), self: z.boolean().default(false)
 });
 export const entryFields = z.strictObject({
 	date: day, start_min: minute, duration_min: z.number().int().min(1).max(1440),
@@ -78,5 +78,13 @@ export function migrateTime(db: DatabaseSync) {
 		`);
 		version = 3;
 	}
-	if (version !== 3) throw new Error('无法打开更新版本的日迹数据库');
+	if (version === 3) {
+		db.exec(`
+			ALTER TABLE time_tag ADD COLUMN self INTEGER NOT NULL DEFAULT 0 CHECK(self=0 OR (self=1 AND kind='person'));
+			CREATE UNIQUE INDEX time_tag_self ON time_tag(self) WHERE self=1;
+			UPDATE meta SET value=4 WHERE key='time_schema';
+		`);
+		version = 4;
+	}
+	if (version !== 4) throw new Error('无法打开更新版本的日迹数据库');
 }

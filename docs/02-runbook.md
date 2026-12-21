@@ -25,6 +25,8 @@ curl -fsS http://127.0.0.1:3000/api/health
 
 修改 `.env` 后运行 `docker compose up -d --wait`。如果修改了 `PORT`，反代和健康检查地址中的宿主机端口也要一起改。`docker compose logs candy` 可查看启动日志。
 
+启用语音速记时，在 `.env` 中设置 `DEEPSEEK_API_KEY`，反代为 `/api/voice` 放行至少 4 MiB 的请求体。见[语音速记配置和验收](05-voice.md)。
+
 ## 密码和 Agent Token
 
 通过已启动的容器生成新密码哈希。

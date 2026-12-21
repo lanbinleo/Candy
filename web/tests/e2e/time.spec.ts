@@ -25,6 +25,7 @@ test('日迹连录、睡眠、复盘标签和原子拆分',async({page},info)=>{
 		await page.keyboard.press('8');
 		await page.keyboard.press('Enter');
 	}
+	await page.getByRole('button',{name:/记下一段/}).click();
 	await expect(dialog.getByLabel('开始时间')).toHaveValue('08:40');
 	await dialog.getByRole('button',{name:'关闭'}).click();
 	await page.getByRole('button',{name:'复盘',exact:true}).click();
@@ -36,7 +37,7 @@ test('日迹连录、睡眠、复盘标签和原子拆分',async({page},info)=>{
 	await dialog.getByRole('group',{name:'意义感'}).getByRole('button',{name:'高意义'}).click();
 	await dialog.getByLabel('一句话细节').fill('记住这一段');
 	await dialog.getByRole('button',{name:'保存复盘'}).click();
-	await expect(page.getByText(/平均 8.0 分/)).toBeVisible();
+	await expect(page.getByRole('table',{name:'人物'}).getByRole('row',{name:/同行者 1 8.0 0.0/})).toBeVisible();
 	await row.click();
 	await dialog.getByText('拆分或删除原记录').click();
 	await dialog.getByLabel('拆分点').fill('08:20');
@@ -79,6 +80,7 @@ test('空段补齐、待办关联和切换颗粒度',async({page},info)=>{
 	await sheet.getByLabel('事件名').fill('复习了第三章');
 	await sheet.getByRole('button',{name:'下一步',exact:true}).click();
 	await sheet.getByRole('button',{name:'跳过评分，保存'}).click();
+	await page.getByRole('button',{name:/记下一段/}).click();
 	await expect(sheet.getByLabel('开始时间')).toHaveValue('02:10');
 	await sheet.getByRole('button',{name:'关闭'}).click();
 	const rows=await (await page.request.get('/api/time/entries?date='+date)).json();
@@ -137,4 +139,135 @@ test('略过空段：占住时间线、不进统计，可恢复',async({page},in
 	await expect(page.getByRole('button',{name:/23:50 24:00 略过/})).toBeVisible();
 	await page.getByRole('button',{name:'后一天'}).click();
 	await expect(page.getByRole('button',{name:/00:00 00:10 略过/})).toBeVisible();
+});
+
+test('当日和近七天展示加权均分，可从热力条返回当日', async ({ page }, info) => {
+	const date = info.project.name === 'mobile' ? '2026-07-10' : '2026-07-20';
+	await page.goto('/login');
+	await page.getByTestId('password').fill('e2e-pass');
+	await page.getByTestId('login-submit').click();
+	await expect(page.getByTestId('quick-add')).toBeVisible();
+	const base = {date, category_id:'growth', title:'活动', duration_min:30};
+	const res = await page.request.post('/api/time/entries', {data:[
+		{...base, start_min:0, happiness:6}, {...base, start_min:30, bucket:'stolen', happiness:10}
+	]});
+	expect(res.ok()).toBe(true);
+	await page.goto('/time?view=review&date=' + date);
+	const scores = page.getByRole('region',{name:'快乐小结'});
+	await expect(scores.locator('dd').first()).toHaveText('8.0');
+	await expect(scores.locator('dd .long')).toHaveText(['30 分钟 / 0 分钟','1 小时 / 1 小时']);
+	await expect(page.getByText('被偷走 50% · 30 分钟')).toBeVisible();
+	await page.getByRole('button',{name:'近七天'}).click();
+	const days = scores.getByRole('button',{name:/当日小结/});
+	await expect(days).toHaveCount(7);
+	await expect(days.last()).toContainText('8.0');
+	await days.last().click();
+	await expect(scores.getByRole('heading',{name:'快乐轮廓'})).toBeVisible();
+});
+
+test('待复盘筛选、建议和队列绕回，最后一段保存后返回列表', async ({page},info) => {
+	const date=info.project.name==='mobile'?'2024-03-01':'2024-03-02';
+	await page.goto('/login');
+	await page.getByTestId('password').fill('e2e-pass');
+	await page.getByTestId('login-submit').click();
+	await expect(page.getByTestId('quick-add')).toBeVisible();
+	const tag=async (kind:string,name:string)=>(await (await page.request.post('/api/time/tags',{data:{kind,name,description:''}})).json()).id;
+	const person=await tag('person','复盘伙伴 '+info.project.name), place=await tag('place','复盘地点 '+info.project.name);
+	const base={date,duration_min:10,title:'周会',category_id:'growth',happiness:8};
+	const fixture=await page.request.post('/api/time/entries',{data:[
+		{...base,start_min:0,people:[person],location:place},{...base,start_min:10},{...base,start_min:20},
+		{...base,start_min:30,bucket:'sleep'},{...base,start_min:40,category_id:'skipped'}
+	]});
+	expect(fixture.ok()).toBe(true);
+	const entries: {id:string}[] = await fixture.json();
+	try {
+		await page.goto('/time?view=review&date='+date);
+		const list=page.getByRole('region',{name:'逐段复盘'});
+		await list.getByRole('button',{name:'待复盘 2'}).click();
+		await expect(page).toHaveURL(/filter=pending/);
+		await page.goBack();
+		await expect(list.getByRole('button',{name:'全部'})).toHaveAttribute('aria-pressed','true');
+		await page.goForward();
+		await expect(list.getByRole('button',{name:'待复盘 2'})).toHaveAttribute('aria-pressed','true');
+		await page.reload();
+		await list.getByRole('button',{name:/00:20 00:30/}).click();
+		const editor=page.getByRole('dialog',{name:'时间块复盘'});
+		await editor.getByLabel('一句话细节').fill('部分复盘');
+		await editor.getByRole('button',{name:'保存复盘'}).click();
+		await expect(editor).toHaveCount(0);
+		await expect(list.getByRole('button',{name:'待复盘 2'})).toBeVisible();
+		await list.getByRole('button',{name:/00:20 00:30/}).click();
+		await editor.getByRole('button',{name:/上次「周会」/}).click();
+		await editor.getByRole('button',{name:'保存复盘'}).click();
+		await expect(editor.getByLabel('开始时间')).toHaveValue('00:10');
+		await expect(editor.getByText('还剩 1 段')).toBeVisible();
+		await editor.getByRole('button',{name:/同上一段/}).click();
+		await editor.getByRole('button',{name:'保存复盘'}).click();
+		await expect(editor).toHaveCount(0);
+		await expect(list.getByText('今天都复盘完了')).toBeVisible();
+	} finally {
+		await Promise.all(entries.map(entry => page.request.delete('/api/time/entries/'+entry.id)));
+	}
+});
+
+test('时间轴扩展到整点，跨小时评分按分钟分摊，键盘可打开复盘',async({page},info)=>{
+	await page.goto('/login');
+	await page.getByTestId('password').fill('e2e-pass');
+	await page.getByTestId('login-submit').click();
+	await expect(page.getByTestId('quick-add')).toBeVisible();
+	const original=(await (await page.request.get('/api/time/config')).json()).settings;
+	const date=info.project.name==='mobile'?'2024-05-08':'2024-06-09';
+	try {
+		await page.request.put('/api/time/settings',{data:{...original,sleep_end:480,sleep_start:30}});
+		const block={date,title:'专注',category_id:'growth'};
+		await page.request.post('/api/time/entries',{data:[
+			{...block,start_min:455,duration_min:65,happiness:8},
+			{...block,title:'休息',start_min:520,duration_min:1,happiness:3},
+			{...block,start_min:521,duration_min:10},
+			{...block,start_min:0,duration_min:60,bucket:'sleep'}
+		]});
+		await page.goto('/time?view=review&date='+date);
+		const area=page.getByRole('region',{name:'快乐小结'});
+		await expect(area.getByText('07:00',{exact:true})).toBeVisible();
+		await expect(area.getByText('24:00',{exact:true})).toBeVisible();
+		const profile=area.getByRole('group',{name:'当日快乐轮廓'});
+		const bar=profile.getByRole('button',{name:/专注 · 07:35/});
+		await bar.focus();
+		await page.keyboard.press('ArrowRight');
+		const short=profile.getByRole('button',{name:/休息 · 08:40/});
+		await expect(short).toBeFocused();
+		expect((await short.boundingBox())!.width).toBeGreaterThanOrEqual(1.95);
+		await page.keyboard.press('Enter');
+		await expect(area.locator('#score-detail')).toBeFocused();
+		await page.keyboard.press('Enter');
+		await expect(page.getByRole('dialog').getByLabel('事件名')).toHaveValue('休息');
+		await page.keyboard.press('Escape');
+		await page.getByRole('button',{name:'近七天'}).click();
+		const hours=area.getByRole('group',{name:'每小时的时长加权均分'});
+		await expect(hours.getByRole('button')).toHaveCount(2);
+		await expect(hours.getByRole('button').first()).toHaveAccessibleName('07:00 – 08:00 · 25 分钟 · 1 天有评分 · 8.0 分');
+		await expect(hours.getByRole('button').last()).toHaveAccessibleName('08:00 – 09:00 · 41 分钟 · 1 天有评分 · 7.9 分');
+	} finally { await page.request.put('/api/time/settings',{data:original}); }
+});
+
+test('未来课程与今天尚未结束的时间块不计入待复盘',async({page},info)=>{
+	await page.goto('/login');
+	await page.getByTestId('password').fill('e2e-pass');
+	await page.getByTestId('login-submit').click();
+	await expect(page.getByTestId('quick-add')).toBeVisible();
+	const date=info.project.name==='mobile'?'2030-05-01':'2030-05-03';
+	await page.clock.setFixedTime(new Date(date+'T09:00:00+08:00'));
+	await page.request.post('/api/time/entries',{data:[
+		{date,start_min:480,duration_min:60,title:'已结束',category_id:'growth'},
+		{date,start_min:540,duration_min:30,title:'进行中',category_id:'growth'},
+		{date,start_min:570,duration_min:30,title:'未开始',category_id:'growth'}
+	]});
+	await page.goto('/time?view=review&filter=pending&date='+date);
+	const list=page.getByRole('region',{name:'逐段复盘'});
+	await expect(list.getByRole('button',{name:'待复盘 1'})).toBeVisible();
+	await expect(list.getByRole('button',{name:/已结束/})).toBeVisible();
+	await expect(list.getByRole('button',{name:/进行中|未开始/})).toHaveCount(0);
+	await page.clock.setFixedTime(new Date('2029-12-30T00:00:00Z'));
+	await page.reload();
+	await expect(list.getByRole('button',{name:'待复盘 0'})).toBeVisible();
 });

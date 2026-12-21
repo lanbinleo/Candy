@@ -32,7 +32,11 @@
 	// 快录只列可用分类：「略过」只从略过按钮写入，停用的自建分类不再出现
 	const palette = $derived(config.categories.filter((c) => !c.system && !c.archived));
 	const cat = $derived(palette[categoryIndex] ?? palette[0]);
-	const suggestions = $derived([...new Set([...(history ?? []), ...cat.titles])].slice(0, 10));
+	const suggestions = $derived.by(() => {
+		const presets = cat.titles.slice(0, 4);
+		const recent = (history ?? []).filter(name => !presets.includes(name)).slice(0, 10 - presets.length);
+		return [...new Set([...recent, ...cat.titles])].slice(0, 10);
+	});
 
 	// 「到现在」：补记刚结束的这段最常用
 	const now = $derived.by(() => {

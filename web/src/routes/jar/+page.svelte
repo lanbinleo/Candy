@@ -5,6 +5,8 @@
 	import Heatmap from '#lib/Heatmap.svelte';
 	import { store } from '#lib/store.svelte.ts';
 	import { statsFrom } from '#lib/stats.ts';
+	import { page } from '$app/state';
+	import DoneList from '#lib/DoneList.svelte';
 
 	// 直接由本地任务表计算：秒开、离线可用、勾完立刻更新（不依赖网络）
 	const s = $derived(statsFrom(Object.values(store.tasks)));
@@ -15,13 +17,20 @@
 	const timeline = $derived(s.timeline.filter((t) => showSubs || !t.parent_id));
 
 	const fmt = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+	const tab = $derived(page.url.searchParams.get('tab') === 'done' ? 'done' : 'overview');
 </script>
 
 <div class="stack page">
 	<header class="head">
 		<h1 class="h1">糖果罐</h1>
+		<span class="spacer"></span>
+		<div class="seg" role="group" aria-label="糖果罐页面">
+			<button aria-pressed={tab==='overview'} onclick={()=>goto('/jar')}>概览</button>
+			<button aria-pressed={tab==='done'} onclick={()=>goto('/jar?tab=done')}>已完成</button>
+		</div>
 	</header>
 
+	{#if tab==='overview'}
 	<div class="card stats">
 		<div class="cell"><b>{s.today_done}</b><span>今天</span></div>
 		<div class="cell"><b>{s.week_done}</b><span>本周</span></div>
@@ -49,7 +58,7 @@
 			<div class="h2" style="margin:0">完成时间线</div>
 			<span class="spacer"></span>
 			<button class="pill-btn" data-testid="toggle-subs" onclick={() => (showSubs = !showSubs)}>{showSubs ? '只看主任务' : '显示子项'}</button>
-			<button class="label link" onclick={() => goto('/done')}>全部 ›</button>
+			<button class="label link" onclick={() => goto('/jar?tab=done')}>全部 ›</button>
 		</div>
 		{#if timeline.length}
 			{#each timeline.slice(0, 30) as t (t.id)}
@@ -63,6 +72,9 @@
 			<div class="label">还没有完成的任务，去清单里勾第一颗糖吧</div>
 		{/if}
 	</div>
+	{:else}
+		<DoneList/>
+	{/if}
 </div>
 
 <style>

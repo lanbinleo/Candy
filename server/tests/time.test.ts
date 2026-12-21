@@ -127,12 +127,14 @@ it('upgrades a v1 journal database in place',async()=>{
 	db.exec(`
 		DROP TABLE time_category;
 		ALTER TABLE time_entry DROP COLUMN task_id;
+		DROP INDEX time_tag_self;
+		ALTER TABLE time_tag DROP COLUMN self;
 		ALTER TABLE time_tag DROP COLUMN archived;
 		UPDATE meta SET value=1 WHERE key='time_schema';
 	`);
 	const { migrateTime } = await import('../src/time/model.ts');
 	migrateTime(db);
-	expect(db.prepare("SELECT value FROM meta WHERE key='time_schema'").get()!.value).toBe(3);
+	expect(db.prepare("SELECT value FROM meta WHERE key='time_schema'").get()!.value).toBe(4);
 	expect(db.prepare('SELECT COUNT(*) AS n FROM time_category').get()!.n).toBe(0);
 	migrateTime(db);
 });
@@ -141,6 +143,8 @@ it('migrates existing task IDs and keeps links independent of titles and backups
 	const { db, request } = api();
 	db.exec(`
 		ALTER TABLE time_entry DROP COLUMN task_id;
+		DROP INDEX time_tag_self;
+		ALTER TABLE time_tag DROP COLUMN self;
 		ALTER TABLE time_tag DROP COLUMN archived;
 		UPDATE meta SET value=2 WHERE key='time_schema';
 	`);
@@ -196,4 +200,102 @@ it('preserves entry-level mixes when editing or restoring categories', async () 
 		expect((await fresh.request('POST', '/import', invalid)).status).toBe(400);
 	}
 	expect((await read<Backup>(fresh.request('GET', '/export'))).time).toEqual(backup.time);
+});
+
+it('逐日评分覆盖空日期，覆盖为被偷走的时间只计一次', async () => {
+	const { request } = api();
+	await read(request('POST','/time/entries', [
+		{...block, date:'2026-11-30', happiness:8},
+		{...block, date:'2026-11-30', start_min:600, duration_min:20, bucket:'stolen', happiness:4},
+		{...block, date:'2026-11-30', start_min:700, category_id:'skipped'},
+		{...block, date:'2026-12-02', category_id:'stolen'}
+	]));
+	const stats = await read<ReturnType<typeof summarize>>(request('GET','/time/stats?from=2026-11-30&to=2026-12-02'));
+	expect(stats.daily).toMatchObject([
+		{date:'2026-11-30', entries:2, rated:2, total:12},
+		{date:'2026-12-01', entries:0, rated:0, total:0},
+		{date:'2026-12-02', entries:1, rated:0, total:0}
+	]);
+	expect(stats.spectrum).toEqual([40,0,0]);
+	expect(stats.buckets.stolen).toBe(60);
+});
+
+it('匿名快照保留时长加权分、直方图和陪伴口径', async () => {
+	const {request} = api();
+	const {readFileSync} = await import('node:fs');
+	const fixture: {company:string;score:number;count:number;minutes:number}[] = JSON.parse(readFileSync(new URL('./fixtures/review-minutes.json',import.meta.url),'utf8'));
+	const me = await read<Tag>(request('POST','/time/tags',{kind:'person',name:'本人',description:'',self:true}));
+	const other = await read<Tag>(request('POST','/time/tags',{kind:'person',name:'伙伴',description:''}));
+	let index=0;
+	for (const row of fixture) {
+		const minutes=Math.floor(row.minutes/row.count);
+		for(let i=0;i<row.count;i++) {
+			const date=new Date(Date.UTC(2000,0,++index)).toISOString().slice(0,10);
+			const people=row.company==='alone'?[me.id]:row.company==='together'?(i%2?[me.id,other.id]:[other.id]):[];
+			await read(request('POST','/time/entries',{...block,date,duration_min:minutes+Number(i<row.minutes%row.count),happiness:row.score,people}));
+		}
+	}
+	const stats=await read<ReturnType<typeof summarize>>(request('GET','/time/stats?from=2000-01-01&to=2000-04-01'));
+	expect(stats.histogram).toEqual([0,0,20,56,42,376,823,505,283,0]);
+	expect(stats.company).toEqual({alone:{count:41,rated_min:1003,score_min:6869},together:{count:25,rated_min:810,score_min:6369}});
+	expect(stats.daily.reduce((n,d)=>n+d.rated_min,0)).toBe(2105);
+	expect(stats.daily.reduce((n,d)=>n+d.score_min,0)).toBe(15098);
+});
+
+it('更换自己具有唯一性，兼容旧备份，修改时长保留复盘时间', async () => {
+	const {request}=api();
+	const add=(name:string,kind='person',self?:boolean)=>request('POST','/time/tags',{kind,name,description:'',self});
+	const first=await read<Tag>(add('人物甲','person',true));
+	const second=await read<Tag>(add('人物乙'));
+	expect((await request('PATCH','/time/tags/'+second.id,{self:true})).status).toBe(204);
+	const config=await read<{tags:Tag[]}>(request('GET','/time/config'));
+	expect(config.tags.filter(t=>t.self).map(t=>t.id)).toEqual([second.id]);
+	expect((await add('地点甲','place',false)).status).toBe(400);
+	const [entry]=await read<Entry[]>(request('POST','/time/entries',{...block,people:[first.id,second.id]}));
+	const patch=(data:unknown)=>read<Entry>(request('PATCH','/time/entries/'+entry.id,data));
+	expect((await patch({duration_min:30})).reviewed_at).toBeNull();
+	const stamp=(await patch({note:'复盘'})).reviewed_at;
+	expect(stamp).toBeTruthy();
+	expect((await patch({title:'新名称',people:[second.id,first.id]})).reviewed_at).toBe(stamp);
+	const backup=await read<Backup>(request('GET','/export'));
+	const fresh=api();
+	expect((await fresh.request('POST','/import',backup)).status).toBe(200);
+	expect((await read<Backup>(fresh.request('GET','/export'))).time.tags).toEqual(backup.time.tags);
+	const old={...backup,time:{...backup.time,tags:backup.time.tags.map(({self,...tag})=>tag)}};
+	expect((await fresh.request('POST','/import',old)).status).toBe(200);
+	expect((await read<Backup>(fresh.request('GET','/export'))).time.tags.every(t=>!t.self)).toBe(true);
+});
+
+it('按分钟加权，已评睡眠计入覆盖且不重复计入分类',async()=>{
+	const {request}=api();
+	await read(request('POST','/time/entries',[
+		{...block,start_min:0,duration_min:3,happiness:9},
+		{...block,start_min:3,duration_min:60,happiness:8,bucket:'sleep'},
+		{...block,start_min:63,duration_min:10,bucket:'sleep'},
+		{...block,start_min:73,duration_min:10}
+	]));
+	const stats=await read<ReturnType<typeof summarize>>(request('GET','/time/stats?date='+day));
+	expect(stats.daily[0]).toMatchObject({rated:2,total:17,logged_min:73,rated_min:63,score_min:507});
+	expect(stats.blocks).toHaveLength(3);
+	expect(stats.histogram.reduce((sum,n)=>sum+n,0)).toBe(63);
+	expect(stats.categories).toEqual([{id:'growth',minutes:73,rated_min:63,score_min:507}]);
+	expect(stats.company).toBeNull();
+});
+
+it('人物地点建议排除相邻睡眠、略过和未来同名记录',async()=>{
+	const {request}=api();
+	const tag=async(kind:string,name:string)=>(await read<Tag>(request('POST','/time/tags',{kind,name,description:''}))).id;
+	const person=await tag('person','示例人物'), location=await tag('place','示例地点');
+	const previous={...block,date:'2026-12-05',people:[person],location};
+	const [, adjacent, current]=await read<Entry[]>(request('POST','/time/entries',[
+		previous,{...previous,date:day,title:'午休',bucket:'sleep'},
+		{...block,start_min:520},{...previous,date:'2026-12-07'}
+	]));
+	const choices=()=>read<{label:string;people:string[];location:string}[]>(request('GET','/time/entries/'+current.id+'/review-suggestions'));
+	const last={label:'上次「阅读」',people:[person],location};
+	expect(await choices()).toEqual([last]);
+	await read(request('PATCH','/time/entries/'+adjacent.id,{category_id:'skipped',bucket:null}));
+	expect(await choices()).toEqual([last]);
+	await read(request('PATCH','/time/entries/'+adjacent.id,{category_id:'growth'}));
+	expect(await choices()).toEqual([{...last,label:'同上一段'}]);
 });

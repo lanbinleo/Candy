@@ -106,7 +106,7 @@ test('历史使用次数优先，低频地点可搜索、归档和恢复', async
 	}
 	const frequent = await addPlace(frequentName);
 	const rare = await addPlace('Z 临时地点 ' + info.project.name, '偏远车站 ' + info.project.name);
-	for (let i = 0; i < 8; i++) await addPlace('A 候选地点 ' + info.project.name + ' ' + i);
+	for (let i = 0; i < 10; i++) await addPlace('A 候选地点 ' + info.project.name + ' ' + i);
 	const entries = await page.request.post('/api/time/entries', { data: Array.from({ length: 4 }, (_, i) => ({
 		date, start_min: 60 + i * 30, duration_min: 20, title: i === 3 ? '待复盘记录' : '图书馆记录',
 		category_id: 'growth', location: i === 3 ? null : frequent.id
@@ -118,6 +118,10 @@ test('历史使用次数优先，低频地点可搜索、归档和恢复', async
 	const places = review.getByRole('group', { name: '地点', exact: true });
 	await expect(places.getByRole('button').first()).toHaveText(frequentName);
 	await expect(places.getByRole('button', { name: rare.name, exact: true })).toHaveCount(0);
+	await places.getByRole('searchbox').fill('A 候选地点 ' + info.project.name);
+	await expect(places.locator('[aria-pressed]')).toHaveCount(8);
+	await places.getByRole('button', { name: '下一页地点' }).click();
+	await expect(places.locator('[aria-pressed]')).toHaveCount(2);
 	await places.getByRole('searchbox').fill(rare.name);
 	await places.getByRole('button', { name: rare.name, exact: true }).click();
 	await review.getByRole('button', { name: '保存复盘' }).click();
@@ -137,4 +141,37 @@ test('历史使用次数优先，低频地点可搜索、归档和恢复', async
 	await editor.getByRole('button', { name: '恢复', exact: true }).click();
 	await manager.getByRole('button', { name: '已归档' }).click();
 	await expect(chip).toBeVisible();
+});
+
+test('人物满额时仍可搜索、取消并替换已有选择', async ({page}, info) => {
+	await login(page);
+	const date = info.project.name === 'mobile' ? '2026-08-08' : '2026-08-09';
+	const prefix = '名册-' + info.project.name + '-';
+	const ids: string[] = [];
+	for (let i = 0; i < 51; i++) {
+		const response = await page.request.post('/api/time/tags', {data:{kind:'person', name:prefix+i, description:''}});
+		expect(response.ok()).toBe(true);
+		ids.push((await response.json()).id);
+	}
+	const result = await page.request.post('/api/time/entries', {data:{
+		date, start_min:0, duration_min:30, category_id:'connection', title:'合唱排练', people:ids.slice(0,50)
+	}});
+	expect(result.ok()).toBe(true);
+	await page.goto('/time?date='+date);
+	await page.getByRole('button', {name:/合唱排练/}).click();
+	const review = page.getByRole('dialog',{name:'时间块复盘'});
+	const people = review.getByRole('group',{name:'人物',exact:true});
+	await expect(people.locator('.tags').last().locator('[aria-pressed]')).toHaveCount(8);
+	const search = people.getByRole('searchbox');
+	await search.fill(prefix+'50');
+	await expect(people.getByRole('button',{name:prefix+'50',exact:true})).toBeDisabled();
+	await expect(people.getByRole('button',{name:'添加人物'})).toBeDisabled();
+	await search.fill(prefix+'49');
+	await people.getByRole('button',{name:prefix+'49',exact:true}).click();
+	await search.fill(prefix+'50');
+	await people.getByRole('button',{name:prefix+'50',exact:true}).click();
+	await review.getByRole('button',{name:'保存复盘'}).click();
+	await expect(review).toHaveCount(0);
+	const [entry] = await (await page.request.get('/api/time/entries?date='+date)).json();
+	expect(entry.people).toEqual([...ids.slice(0,49),ids[50]]);
 });

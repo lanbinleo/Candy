@@ -155,8 +155,15 @@ v1 JSON 恢复任务并保留现有日迹。v2 在一个事务内恢复任务、
 | `POST /entries/:id/split` | 按当天绝对分钟 `split_at_min` 原子拆分，保留复盘内容 |
 | `POST /sleep/apply?date=YYYY-MM-DD` | 按设置只补所选日期内尚未记录的睡眠时段，可重复调用 |
 | `GET /suggestions?category_id=growth` | 该分类最多十个常用事件名 |
-| `POST /tags`、`PATCH /tags/:id` | 用 `kind`（person/place）、`name`、`description` 创建，同类同名复用。编辑名称和描述后，历史引用仍有效 |
-| `GET /stats?from=YYYY-MM-DD&to=YYYY-MM-DD` | 时间用途、按权重分摊的三原色分钟、达标天数、快乐与意义分布、人物和地点的评分均值 |
+| `GET /entries/:id/review-suggestions` | 当前时间块的人物、地点填入建议，最多两条 |
+| `POST /tags`、`PATCH /tags/:id` | 用 `kind`（person/place）、`name`、`description` 创建，同类同名复用。编辑名称和描述后，历史引用仍有效。人物可设置唯一的 `self` 标记 |
+| `GET /stats?from=YYYY-MM-DD&to=YYYY-MM-DD` | 时间用途、三原色分钟、达标天数、逐日快乐分、快乐与意义分布、人物和地点评分 |
+
+`daily` 按日期升序包含首尾和空日期。`total` / `rated` 是按段均分，`score_min` / `rated_min` 是时长加权均分，分母为零时均分无值。`logged_min` 用于覆盖率，排除略过与未评分睡眠。`blocks`、`histogram`、`categories` 和 `company` 的字段见复盘设计稿。
+
+`spectrum` 仍为成长、联结、身体三个加权分钟数。实际用途取记录的 `bucket`，为空则取分类默认值。实际用途为 `stolen` 的分钟全部进入 `buckets.stolen`。分布图的分母为三个 `spectrum` 值之和加 `buckets.stolen`，其余零权重分钟只进入时间用途统计。
+
+`tags[].count` 为关联该标签的已评分段数，`average` 为这些时间块的时长加权均分。同一段可以出现在多个人物行和一个地点行，在区间总分里只计算一次。记录的 `people` 最多包含 50 个互异的人物 ID，`location` 为单个地点 ID 或 `null`。
 
 分类对象为 `{ id, name, color, weights, bucket, titles, builtin, system, archived }`。`weights` 是成长、联结、身体三原色比例，和为 1 或全 0；`bucket` 是默认时间用途（`necessary`、`discretionary`、`sleep`、`stolen`）；`titles` 是最多 20 个常用事件。
 
@@ -285,3 +292,36 @@ while True:
 - 没有批量删除接口；需要删多棵树就多次 `DELETE`，或走 `/sync` 提交 `deleted_at`。
 - Tier 只影响顶层排序，给子项设 `tier` 不会报错但没有展示意义。
 - 所有「今天/本周」口径都按 `TZ_APP`（默认 `Asia/Shanghai`）。
+
+## AI 助理
+
+以下路径相对于 `/api/assistant`。页面使用已有登录会话。模型只可调用已声明的业务工具，无法向数据库提交 SQL。
+
+| 接口 | 行为 |
+|---|---|
+| `GET /state` | 返回消息、待审批操作及预览、记忆、计划、设置和业务时区。最新的 `new_thread` 标记之后为当前对话。 |
+| `POST /new` | 传 `{}` 开始新对话。有待审批操作时先返回 400，用户确认取消后传 `{"cancelPending":true}`。成功返回 204。 |
+| `POST /chat` | 传 `{"message":"查一下最近的通勤"}`，返回 SSE。 |
+| `POST /approvals/:id` | 传 `{"decision":"approve","indices":[0]}` 执行从零开始的所选项，省略索引批准全部。`reject` 拒绝整批。已处理的审批不能重放。 |
+| `DELETE /messages` | 清空全部对话，取消待审批项，保留业务数据和长期记忆。 |
+
+审批请求带 `Accept: text/event-stream` 时，先返回 `committed` 或 `rolled_back`，再继续输出助理回复。普通 JSON 请求会等待续接，回滚返回 400。聊天流中 `thinking` 是思考预览，`delta` 是答复正文，`tool` 提供调用进度，`tool_error` 表示可修正的调用错误，`approval` 表示需确认的新方案，`done` 提供消息 ID，`error` 包含用户可读的 `message` 与诊断用的 `code`（如 `MODEL_HTTP_400`、`INTERRUPTED`、`AGENT_FAILED`）。收到 `committed` 后即使续答中断也不得重发审批。连续审批只重建模型上下文，不重复执行之前的工具。
+
+### 业务工具
+
+| 工具 | 参数和返回内容 |
+|---|---|
+| `list_tasks`、`get_task` | 标题及备注搜索，支持按父项、状态、优先级、标记过滤，`offset` 翻页，每页最多 300 项。按 ID 返回任务、祖先路径和直接子项。 |
+| `create_task` | 可传任意现有 `parent_id`。新树示例为 `{"title":"出行","subtasks":[{"title":"证件","subtasks":["护照"]},"衣物"]}`。 |
+| `update_task`、`delete_task` | ID 加待修改字段。父级传 null 可移到顶层。删除整个子树。审批检查目标版本。 |
+| `get_task_stats` | 糖果罐、连续天数、优先级及最近 30 天完成趋势。 |
+| `search_journal` | 支持 `query`、`match`（exact、contains、similar）、`from`、`to`、`person`、`location`、`category`、`task_id`、`reviewed`、`offset`、`limit`。返回总数、总分钟数、下一页偏移和条目。默认 20 条，最多 50 条。 |
+| `get_time_entry`、`get_day_journal`、`get_time_summary` | 按 ID 查详情、按日期查记录、按起止日期查统计。统计跨度最多 366 天。 |
+| `get_time_context`、`get_review_suggestions` | 查询分类、人物地点、使用次数和录入偏好，按日迹 ID 查相邻和同名记录的复盘建议。 |
+| `get_free_time`、`get_plans` | 空档按日期、来源 journal 或 plans 及可选起止分钟数查询。计划按日期列出。 |
+| `create_time_entry`、`update_time_entry`、`delete_time_entry` | 新增、按 ID 和 fields 局部修改、按 ID 删除。标签和分类可传 ID 或完整名称，近似命中不会自动替换写入目标。 |
+| `create_tag`、`update_tag`、`create_category`、`update_category`、`update_time_settings` | 管理日迹标签、分类和时间偏好。 |
+| `create_plan`、`update_plan`、`update_memory` | 管理独立计划和长期记忆。 |
+| `search_web`、`fetch_webpage` | 按联网设置搜索或读取公开网页。 |
+
+每个工具结果带时间。失败结果包括 `tool`、`code`、`message`、`fields`、`written` 和 `hint`。待修正、跳过、已回滚和已执行的操作分别标记为 `deferred`、`skipped`、`rolled_back` 和 `executed`。详见[助理使用说明](06-assistant.md)。

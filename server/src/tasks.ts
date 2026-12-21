@@ -91,8 +91,18 @@ export function changesSince(db: DatabaseSync, since: number) {
 export function applyChange(db: DatabaseSync, ch: Change): boolean {
 	const f = ch.fields as Record<string, any>;
 	const ts = new Date(ch.updated_at).toISOString();
-	if (f.parent_id === ch.id) throw badRequest('任务不能是自己的子任务');
 	const row = getTask(db, ch.id);
+	// 只校验会被合并的父级变更。同步和导入允许子项先到，最后一条成环的边仍会被拦截。
+	if (f.parent_id && (!row || (JSON.parse(row.fa).parent_id ?? '') < ts)) {
+		const seen = new Set([ch.id]);
+		const parent = db.prepare('SELECT parent_id FROM task WHERE id=?');
+		let id: string | null = f.parent_id;
+		while (id) {
+			if (seen.has(id)) throw badRequest('任务不能是自己或后代的子任务');
+			seen.add(id);
+			id = parent.get(id)?.parent_id as string | null;
+		}
+	}
 
 	if (!row) {
 		if (typeof f.source_ref === 'string' && db.prepare('SELECT 1 FROM task WHERE source_ref = ?').get(f.source_ref)) return false;

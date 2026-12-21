@@ -11,7 +11,7 @@ export interface Category {
 export type CategoryInput = Pick<Category, 'name' | 'color' | 'bucket' | 'titles'> & { weights?: number[]; archived?: boolean };
 export const BUCKETS: Record<Bucket, string> = { discretionary: '可支配', necessary: '必要事务', sleep: '睡眠', stolen: '被偷走' };
 export interface Prefs { unit_min: number; sleep_start: number; sleep_end: number }
-export interface Tag { id: string; kind: 'person' | 'place'; name: string; description: string; archived?: boolean }
+export interface Tag { id: string; kind: 'person' | 'place'; name: string; description: string; archived?: boolean; self?: boolean }
 export type TagUsage = Record<string, number>;
 export interface Config { today: string; time_zone?: string; settings: Prefs; categories: Category[]; tags: Tag[]; tag_usage?: TagUsage }
 export const TAG_LABELS = { person: '人物', place: '地点' } as const;
@@ -26,10 +26,18 @@ export interface Entry {
 	source_ref?: string | null;
 }
 export type NewEntry = Pick<Entry, 'date' | 'start_min' | 'duration_min' | 'title' | 'category_id'> & Partial<Pick<Entry, 'bucket' | 'task_id' | 'happiness'>>;
-type Point = Pick<Entry,'id'|'title'|'date'|'meaning'> & { happiness:number };
+type Point = Pick<Entry,'id'|'title'|'date'|'meaning'|'duration_min'> & { happiness:number };
+export interface DailyHappiness { date: string; entries: number; rated: number; total: number; logged_min:number; rated_min:number; score_min:number }
+export type ScoreBlock = Pick<Entry,'id'|'title'|'date'|'start_min'|'duration_min'|'category_id'|'happiness'> & {stolen:boolean};
+export interface RatedTime { count:number; rated_min:number; score_min:number }
+export interface ReviewSuggestion { label:string; people:string[]; location:string }
 export interface Summary {
+	blocks?:ScoreBlock[]; histogram?:number[]; categories?:{id:string;minutes:number;rated_min:number;score_min:number}[];
+	company?:{alone:RatedTime;together:RatedTime}|null;
+	/** 旧版离线小结缺少逐日评分。 */
+	daily?: DailyHappiness[];
 	buckets: Record<Bucket,number>; spectrum: number[]; total_min: number; days:number; target_days:number;
-	highest:Point|null; lowest:Point|null; high:Point[]; low:Point[]; points:Point[]; tags:(Tag & { count:number; average:number })[];
+	highest:Point|null; lowest:Point|null; high:Point[]; low:Point[]; points:Point[]; tags:(Tag & RatedTime & { average:number })[];
 }
 function changedDates<T>(value: T, dates: string[], tagUsage = false): T {
 	if (dates.length) invalidateJournal({type:'dates',dates:[...new Set(dates)],tagUsage});
@@ -54,6 +62,7 @@ export const time = {
 	config: () => req<Config>('GET','/time/config'),
 	entries: (date:string) => req<Entry[]>('GET','/time/entries?date='+date),
 	stats: (from:string,to:string) => req<Summary>('GET','/time/stats?from='+from+'&to='+to),
+	reviewSuggestions: (id:string) => req<ReviewSuggestion[]>('GET','/time/entries/'+id+'/review-suggestions'),
 	suggestions: (id:string) => req<string[]>('GET','/time/suggestions?category_id='+encodeURIComponent(id)),
 	patch: (e:Entry, data:Partial<Entry>) => req<Entry>('PATCH','/time/entries/'+e.id,data,e.updated_at)
 		.then((updated) => changedDates(updated,[e.date,updated.date],updated.location !== e.location ||
@@ -63,12 +72,12 @@ export const time = {
 	sleep: (date:string) => req<Entry[]>('POST','/time/sleep/apply?date='+date).then(changedEntries),
 	prefs: (p:Prefs) => req<Prefs>('PUT','/time/settings',p).then(changedConfig),
 	tag: (kind:Tag['kind'], name:string) => req<Tag>('POST','/time/tags',{ kind,name,description:'' }).then(changedConfig),
-	createTag: (kind: Tag['kind'], name: string, description: string) =>
-		req<Tag>('POST','/time/tags',{ kind,name,description,create_only:true }).then(changedConfig),
+	createTag: (kind: Tag['kind'], name: string, description: string, self?:boolean) =>
+		req<Tag>('POST','/time/tags',{ kind,name,description,self,create_only:true }).then(changedStats),
 	addCategory: (c:CategoryInput) => req<Category>('POST','/time/categories',c).then(changedStats),
 	saveCategory: (id:string,c:CategoryInput) => req<Category>('PUT','/time/categories/'+id,c).then(changedStats),
 	removeCategory: (id:string) => req<{category:Category|null}>('DELETE','/time/categories/'+id).then(changedStats),
-	editTag: (tag:Tag,name:string,description:string,archived:boolean) => req<void>('PATCH','/time/tags/'+tag.id,{name,description,archived})
+	editTag: (tag:Tag,name:string,description:string,archived:boolean,self?:boolean) => req<void>('PATCH','/time/tags/'+tag.id,{name,description,archived,self})
 		.then(() => invalidateJournal({type:'config',summaries:true}))
 };
 export const clock = (m:number) => [Math.floor(m/60),m%60].map((v) => String(v).padStart(2,'0')).join(':');

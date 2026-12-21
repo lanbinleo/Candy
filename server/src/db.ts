@@ -36,6 +36,57 @@ CREATE TABLE IF NOT EXISTS session (
   expires_at TEXT NOT NULL,
   user_agent TEXT
 );
+CREATE TABLE IF NOT EXISTS assistant_message (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('user','assistant','system','tool')),
+  content TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'message',
+  meta TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_message_created ON assistant_message(created_at,id);
+CREATE TABLE IF NOT EXISTS assistant_memory (
+  id INTEGER PRIMARY KEY CHECK (id=1),
+  content TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS assistant_approval (
+  id TEXT PRIMARY KEY,
+  actions TEXT NOT NULL CHECK(json_valid(actions)),
+  status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected')),
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS assistant_plan (
+  id TEXT PRIMARY KEY,
+  date TEXT NOT NULL,
+  start_min INTEGER NOT NULL CHECK(start_min BETWEEN 0 AND 1439),
+  duration_min INTEGER NOT NULL CHECK(duration_min BETWEEN 1 AND 1440),
+  title TEXT NOT NULL,
+  task_id TEXT,
+  status TEXT NOT NULL DEFAULT 'planned' CHECK(status IN ('planned','done','cancelled')),
+  created_at TEXT NOT NULL,
+  CHECK(start_min + duration_min <= 1440)
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_plan_date ON assistant_plan(date,start_min);
+CREATE TABLE IF NOT EXISTS assistant_settings (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  show_tool_details INTEGER NOT NULL DEFAULT 0,
+  web_enabled INTEGER NOT NULL DEFAULT 1,
+  proactive_daily INTEGER NOT NULL DEFAULT 0,
+  proactive_review INTEGER NOT NULL DEFAULT 0,
+  proactive_weekly INTEGER NOT NULL DEFAULT 0,
+  proactive_daily_key TEXT,
+  proactive_review_key TEXT,
+  proactive_weekly_key TEXT,
+  summary TEXT NOT NULL DEFAULT '',
+  summary_updated_at TEXT,
+  last_activity_at TEXT,
+  last_memory_review_activity_at TEXT,
+  last_compacted_activity_at TEXT,
+  compact_due INTEGER NOT NULL DEFAULT 0
+);
 `;
 
 export function openDb(path: string): DatabaseSync {
@@ -44,6 +95,8 @@ export function openDb(path: string): DatabaseSync {
 	db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
 	db.exec(SCHEMA);
 	db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('rev', 0)").run();
+	db.prepare("INSERT OR IGNORE INTO assistant_memory (id,content,version,updated_at) VALUES (1,'',0,?)").run(new Date().toISOString());
+	db.prepare('INSERT OR IGNORE INTO assistant_settings (id) VALUES (1)').run();
 	tx(db, () => migrateTime(db));
 	return db;
 }

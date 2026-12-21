@@ -14,12 +14,13 @@
 	let loadError = $state(''), message = $state('');
 	let editor = $state<{ tag: Tag | null } | null>(null);
 	let name = $state(''), description = $state(''), error = $state(''), busy = $state(false);
+	let self = $state(false);
 	let input = $state<HTMLInputElement>();
 
 	const label = $derived(TAG_LABELS[kind]);
 	const matches = $derived((tags ?? []).filter(tag => tag.kind === kind && Boolean(tag.archived) === archived && matchesTag(tag, query.trim().toLowerCase()))
 		.sort((a, b) => (sort === 'usage' ? count(b) - count(a) : 0) || compareTagNames(a, b)));
-	const dirty = $derived(name !== (editor?.tag?.name ?? '') || description !== (editor?.tag?.description ?? ''));
+	const dirty = $derived(self !== Boolean(editor?.tag?.self) || name !== (editor?.tag?.name ?? '') || description !== (editor?.tag?.description ?? ''));
 	const count = (tag: Tag) => usage[tag.id] ?? 0;
 
 	async function load(fetchConfig = loadConfig) {
@@ -38,6 +39,7 @@
 	});
 
 	async function edit(tag: Tag | null) {
+		self = Boolean(tag?.self);
 		name = tag?.name ?? '';
 		description = tag?.description ?? '';
 		message = error = '';
@@ -54,12 +56,16 @@
 		try {
 			if (tag) {
 				const archived = archive ?? Boolean(tag.archived);
-				await time.editTag(tag, nextName, nextDescription, archived);
-				tags = (tags ?? []).map(item => item.id === tag.id ? { ...item, name: nextName, description: nextDescription, archived } : item);
+				const changedSelf = kind === 'person' && self !== Boolean(tag.self) ? self : undefined;
+				await time.editTag(tag, nextName, nextDescription, archived, changedSelf);
+				tags = (tags ?? []).map(item => {
+					if (item.id === tag.id) return { ...item, name:nextName, description:nextDescription, archived, self };
+					return changedSelf && item.self ? { ...item, self:false } : item;
+				});
 				message = archive === undefined ? '标签已更新' : archive ? '标签已归档' : '标签已恢复';
 			} else {
-				const created = await time.createTag(kind, nextName, nextDescription);
-				tags = [...(tags ?? []), created];
+				const created = await time.createTag(kind, nextName, nextDescription, kind === 'person' ? self : undefined);
+				tags = [...(tags ?? []).map(t => created.self && t.self ? { ...t, self:false } : t), created];
 				query = '';
 				archived = false;
 				message = `已新增${label}`;
@@ -93,7 +99,7 @@
 		{#if matches.length}
 			<div class="tags">
 				{#each matches.slice(0, limit) as tag (tag.id)}
-					<button class="tag" aria-haspopup="dialog" onclick={() => edit(tag)}><span>{tag.name}</span><small aria-label={`${count(tag)} 次使用`}>{count(tag)}</small></button>
+					<button class="tag" aria-haspopup="dialog" onclick={() => edit(tag)}><span>{tag.name}{tag.self ? ' · 自己' : ''}</span><small aria-label={`${count(tag)} 次使用`}>{count(tag)}</small></button>
 				{/each}
 			</div>
 			{#if matches.length > limit}<button class="btn ghost sm" onclick={() => limit += pageSize}>显示更多</button>{/if}
@@ -108,6 +114,7 @@
 		<form class="stack editor" onsubmit={event => { event.preventDefault(); void save(); }}>
 			<label class="field"><span class="label">名称</span><input bind:this={input} bind:value={name} maxlength="80" required disabled={busy}/></label>
 			<label class="field"><span class="label">描述</span><textarea bind:value={description} maxlength="500" rows="3" disabled={busy}></textarea></label>
+			{#if kind === 'person'}<label><input class="self" type="checkbox" bind:checked={self}/> 这是我</label>{/if}
 			{#if editor.tag}<p class="label empty">{count(editor.tag)} 次使用{editor.tag.archived ? ' · 已归档' : ''}</p>{/if}
 			{#if error}<div class="notice warn" role="alert">{error}</div>{/if}
 			<div class="sheet-foot">
@@ -124,6 +131,7 @@
 	.seg { align-self: start; }
 	.filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 	input, select, textarea { width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--soft); border: 1px solid var(--line); border-radius: var(--r-sm); }
+	.self { width:auto; min-height:0; }
 	textarea { resize: vertical; }
 	.tags { display: flex; gap: 8px; flex-wrap: wrap; }
 	.tag, .filter { border: 1px solid var(--line); border-radius: 999px; font-size: 14px; }

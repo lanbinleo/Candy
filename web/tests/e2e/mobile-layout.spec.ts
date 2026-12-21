@@ -55,7 +55,8 @@ test('多层子任务的标题、草稿和详情适应手机宽度', async ({ pa
 });
 
 test('已完成清单的搜索框与所有筛选项随屏宽排列', async ({ page }) => {
-	await page.getByRole('link', { name: '已完成' }).tap();
+	await page.getByRole('link', { name: '糖果罐' }).tap();
+	await page.getByRole('button', { name: '已完成', exact: true }).tap();
 	await page.getByRole('button', { name: '搜索', exact: true }).tap();
 	await page.getByPlaceholder('搜索已完成的标题').fill('搜索');
 	await expectFit(page.locator('html'));

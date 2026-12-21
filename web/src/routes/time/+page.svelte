@@ -8,6 +8,8 @@
 	import { outbox } from '#lib/time/outbox.svelte.ts';
 	import { calendarDate, Journal, type JournalMode } from '#lib/time/journal.svelte.ts';
 	import { time, timeline, nextGap, clock, duration, entryColor, skipped, SKIPPED, type Entry, type Slot } from '#lib/time/client.ts';
+	import CaptureDone from '#lib/time/CaptureDone.svelte';
+	import EntryDetails from '#lib/time/EntryDetails.svelte';
 	import Capture from '#lib/time/Capture.svelte';
 	import Review from '#lib/time/Review.svelte';
 	import Insights from '#lib/time/Insights.svelte';
@@ -27,8 +29,32 @@
 	const canWrite = $derived(!journal.offline && !busy && journal.rows !== null && !hasPendingCapture);
 	const canCapture = $derived(!busy && !!journal.config && !!journal.date && (journal.rows !== null || journal.offline));
 
+	let now = $state(Date.now());
+	let lastPartial = $state<string | null>(null);
+	const formatter = $derived(new Intl.DateTimeFormat('sv-SE', {
+		timeZone: journal.config?.time_zone ?? 'Asia/Shanghai', year:'numeric', month:'2-digit',
+		day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+	}));
+	const local = $derived(formatter.format(now));
+	const today = $derived(local.slice(0,10));
+	const currentMinute = $derived(Number(local.slice(11,13))*60 + Number(local.slice(14,16)));
+	function status(entry: Entry) {
+		const category = journal.config?.categories.find(c => c.id === entry.category_id);
+		if (skipped(entry) || (entry.bucket ?? category?.bucket) === 'sleep') return null;
+		if (entry.date > today || (entry.date === today && entry.start_min+entry.duration_min > currentMinute)) return null;
+		return entry.happiness !== null && entry.people.length && entry.location !== null ? 'complete' : 'pending';
+	}
+	const pending = $derived(slots.filter(s => s.entry && status(s.entry) === 'pending'));
+	const currentUrl = $derived(page.shallow?.url ?? page.url);
+	const filtered = $derived(review && currentUrl.searchParams.get('filter') === 'pending');
+	function filter(on: boolean) {
+		const url = viewUrl();
+		if (on) url.searchParams.set('filter','pending'); else url.searchParams.delete('filter');
+		if (url.href !== currentUrl.href) pushState(url,page.state);
+	}
+
 	function viewUrl() {
-		const url = new URL(page.url.href);
+		const url = new URL(currentUrl.href);
 		if (journal.date) url.searchParams.set('date', journal.date);
 		if (review) url.searchParams.set('view', 'review'); else url.searchParams.delete('view');
 		if (review && journal.week) url.searchParams.set('span', 'week'); else url.searchParams.delete('span');
@@ -43,7 +69,30 @@
 		journal.mode = mode;
 		journal.week = week;
 		void replaceState(viewUrl(), page.state);
-		if (previousDate !== date || previousRange !== journal.from || !journal.rows) void journal.refresh();
+		if (previousDate !== date || previousRange !== journal.from || !journal.rows) return journal.refresh();
+	}
+
+	async function showDay(date: string) {
+		await navigate(date, 'review', false);
+		if (journal.date !== date || !review || journal.week) return;
+		const heading = document.getElementById('happiness-heading');
+		heading?.focus({ preventScroll:true });
+		heading?.scrollIntoView({ block:'start' });
+	}
+
+	async function openEntry(id: string, date = journal.date) {
+		if (date !== journal.date) await navigate(date, 'review', false);
+		if (journal.date !== date || !review) return;
+		const slot = slots.find(s => s.entry?.id === id);
+		if (slot) show('review', slot);
+		else toast.show(journal.offline ? '这一天的记录尚未缓存' : '这段记录已经更新，请刷新小结');
+	}
+
+	function jumpToReview() {
+		filter(true);
+		const heading = document.getElementById('review-heading');
+		heading?.focus({ preventScroll:true });
+		heading?.scrollIntoView({ block:'start' });
 	}
 
 	function show(kind: 'capture' | 'gap' | 'review', slot?: Slot) {
@@ -67,7 +116,7 @@
 			if (overlay) {
 				overlay = null;
 				untrack(() => {
-					if (mounted && page.url.pathname === '/time' && page.url.href !== viewUrl().href) void replaceState(viewUrl(), page.state);
+					if (mounted && currentUrl.pathname === '/time' && currentUrl.href !== viewUrl().href) void replaceState(viewUrl(), page.state);
 				});
 			}
 			return;
@@ -75,14 +124,14 @@
 		const current = overlay?.descriptor;
 		if (current && current.kind === next.kind && current.date === next.date && current.start === next.start && current.id === next.id) return;
 		if ((!journal.rows && !journal.offline) || journal.date !== next.date) return;
-		const slot = slots.find(s => next.id ? s.entry?.id === next.id : !s.entry && s.start === next.start);
+		const slot = next.saved ? { start:next.saved.start_min, end:next.saved.start_min+next.saved.duration_min, entry:next.saved } : slots.find(s => next.id ? s.entry?.id === next.id : !s.entry && s.start === next.start);
 		if (slot) overlay = { descriptor: next, slot };
 		else close();
 	});
 
 	onMount(() => {
 		mounted = true;
-		journal.start(new URL(page.url.href));
+		journal.start(new URL(currentUrl.href));
 		const resume = () => { if (!document.hidden) void journal.reload(); };
 		const offline = () => { journal.offline = true; };
 		const unsubscribe = watchJournal(change => {
@@ -105,6 +154,12 @@
 		window.addEventListener('online', resume);
 		window.addEventListener('offline', offline);
 		document.addEventListener('visibilitychange', resume);
+		let clockTimer: number;
+		const updateClock = () => {
+			now = Date.now();
+			clockTimer = window.setTimeout(updateClock, 60_000 - now % 60_000);
+		};
+		updateClock();
 		const timer = window.setInterval(() => {
 			if (!document.hidden && navigator.onLine && !overlay && !busy && !journal.refreshing) void journal.reload();
 		}, 30_000);
@@ -113,6 +168,7 @@
 			journal.stop();
 			unsubscribe();
 			clearInterval(timer);
+			clearTimeout(clockTimer);
 			window.removeEventListener('online', resume);
 			window.removeEventListener('offline', offline);
 			document.removeEventListener('visibilitychange', resume);
@@ -132,9 +188,7 @@
 			journal.select(last.date);
 			void journal.refresh();
 		}
-		toast.show('已记录「' + last.title + '」', null, 2400);
-		const next = slots.find(s => !s.entry && s.start >= last.start_min + last.duration_min);
-		if (next) show('capture', next); else close();
+		replaceState(viewUrl(),{...page.state,journalDialog:{kind:'done',date:last.date,start:last.start_min,saved:last,key:added[0].id,firstStart:added.length>1 ? added[0].start_min : undefined}});
 	}
 
 	async function mutate(action: () => Promise<unknown>, message: string) {
@@ -168,7 +222,16 @@
 		void mutate(() => time.patch(previous, { duration_min: slot.end - previous.start_min }), '已合并到上一段');
 	}
 
-	function reviewed() {
+	function reviewed(id:string, saved?:Entry) {
+		const dialog = page.state.journalDialog;
+		if (!mounted || dialog?.kind !== 'review' || dialog.id !== id) return;
+		lastPartial = saved && filtered && status(saved) === 'pending' ? saved.id : null;
+		if (saved && filtered && status(saved) === 'complete') {
+			const rest = pending.filter(s => s.entry?.id !== saved.id && !outbox.rows.some(e => e.id === s.entry?.id));
+			const next = rest.find(s => s.start > saved.start_min) ?? rest[0];
+			if (next) { show('review', next); void journal.refresh(); return; }
+			if (!pending.some(s => s.entry?.id !== saved.id)) { finish(); toast.show('今天都复盘完了'); void journal.refresh(); return; }
+		}
 		finish();
 		toast.show('时间线已更新', null, 2400);
 		void journal.refresh();
@@ -214,8 +277,8 @@
 			<div class="range"><div class="seg" role="group" aria-label="统计范围">
 				<button aria-pressed={!journal.week} onclick={() => navigate(journal.date, 'review', false)}>当日小结</button>
 				<button aria-pressed={journal.week} onclick={() => navigate(journal.date, 'review', true)}>近七天</button>
-			</div></div>
-			{#if journal.summary}<Insights stats={journal.summary} categories={journal.config.categories}/>
+			</div>{#if pending.length}<button class="jump-review" onclick={jumpToReview}>待复盘 {pending.length} 段 <span aria-hidden="true">↓</span></button>{/if}</div>
+			{#if journal.summary}<Insights stats={journal.summary} categories={journal.config.categories} prefs={journal.config.settings} day={showDay} open={openEntry}/>
 			{:else}<div class="notice" role="status">{journal.offline ? '这个统计区间尚无缓存' : '正在读取小结…'}</div>{/if}
 		{:else}
 			<div class="actions">
@@ -230,8 +293,8 @@
 		{/if}
 
 		<section class="card timeline" aria-label={review ? '逐段复盘' : '时间线'}>
-			<div class="list-head"><h2 class="h2">{review ? '逐段复盘' : '时间线'}</h2><span class="pill">{journal.rows?.length ?? 0} 段</span></div>
-			{#each slots as s (s.entry?.id ?? 'gap-' + s.start)}
+			<div class="list-head"><h2 class="h2" id="review-heading" tabindex="-1">{review ? '逐段复盘' : '时间线'}</h2>{#if review}<div class="seg" role="group" aria-label="复盘筛选"><button aria-pressed={!filtered} onclick={() => filter(false)}>全部</button><button aria-pressed={filtered} onclick={() => filter(true)}>待复盘 {pending.length}</button></div>{:else}<span class="pill">{journal.rows?.length ?? 0} 段</span>{/if}</div>
+			{#each (filtered ? pending : slots) as s (s.entry?.id ?? 'gap-' + s.start)}
 				{#if s.entry && skipped(s.entry)}
 					{#if !review}
 					<button class="slot empty passed" disabled={outbox.rows.some(row => row.id === s.entry?.id)} onclick={() => show('review', s)}>
@@ -242,11 +305,11 @@
 				{:else if s.entry}
 					{@const e = s.entry}
 						{@const cat = journal.config.categories.find(c => c.id === e.category_id)}
-					<button class="slot" disabled={outbox.rows.some(row => row.id === e.id)} onclick={() => show('review', s)}>
+					<button class="slot" class:partial={filtered && lastPartial === e.id} disabled={outbox.rows.some(row => row.id === e.id)} onclick={() => show('review', s)}>
 						<time>{clock(s.start)}<small>{clock(s.end)}</small></time>
-							<i class:warning={cat?.id === 'stolen'} style:background-color={entryColor(e, journal.config.categories)}></i>
-							<span class="event"><strong>{e.title}</strong><small>{cat?.name ?? '分类待同步'} · {duration(e.duration_min)}{outbox.rows.some(row => row.id === e.id) ? ' · 待同步' : e.reviewed_at ? ' · 已复盘' : ''}</small></span>
-						{#if e.happiness !== null}<span class="pill score">{e.happiness} 分</span>{/if}
+							<i class:warning={(e.bucket ?? cat?.bucket) === 'stolen'} style:background-color={entryColor(e, journal.config.categories)}></i>
+							<span class="event"><strong>{e.title}</strong><small>{cat?.name ?? '分类待同步'} · {duration(e.duration_min)}{outbox.rows.some(row => row.id === e.id) ? ' · 待同步' : ''}<EntryDetails entry={e} tags={journal.config.tags}/></small></span>
+						{#if status(e) || e.happiness !== null}<span class="pill score" class:incomplete={status(e)==='pending'} aria-label={status(e)==='pending' && e.happiness!==null ? e.happiness+' 分，待复盘' : undefined}>{e.happiness === null ? '待复盘' : e.happiness+' 分'}</span>{/if}
 					</button>
 				{:else if !review}
 					<button class="slot empty" disabled={!canCapture} onclick={() => show(s.end-s.start <= 30 ? 'gap' : 'capture', s)}>
@@ -255,7 +318,7 @@
 					</button>
 				{/if}
 			{/each}
-			{#if review && !journal.rows?.length}<p class="label">当天还没有记录。</p>{/if}
+			{#if filtered && journal.rows && !pending.length}<p class="label">今天都复盘完了</p>{:else if review && !journal.rows?.length}<p class="label">当天还没有记录。</p>{/if}
 			{#if !review && journal.summary}
 				<div class="totals"><span>可支配 {duration(journal.summary.buckets.discretionary)} / 目标 2–5 小时</span><span>被偷走 {duration(journal.summary.buckets.stolen)}</span></div>
 			{/if}
@@ -268,10 +331,13 @@
 {#if overlay && journal.config}
 	{@const slot = overlay.slot}
 	{@const kind = overlay.descriptor.kind}
-	<Sheet bind:this={sheet} title={kind === 'capture' ? '记一段' : kind === 'review' ? (skipped(slot.entry) ? '略过 ' + clock(slot.start) + ' – ' + clock(slot.end) : '时间块复盘') : '补齐 ' + clock(slot.start) + ' – ' + clock(slot.end)}
+	<Sheet bind:this={sheet} title={kind === 'capture' || kind === 'done' ? '记一段' : kind === 'review' ? (skipped(slot.entry) ? '略过 ' + clock(slot.start) + ' – ' + clock(slot.end) : '时间块复盘') : '补齐 ' + clock(slot.start) + ' – ' + clock(slot.end)}
 		{close} locked={sheetBusy || busy} dirty={kind === 'review' && sheetDirty} wide={kind === 'review'}>
 		{#key overlay}
-			{#if kind === 'capture'}
+			{#if kind === 'done' && slot.entry}
+				{@const saved = slot.entry}
+				<CaptureDone entry={saved} firstStart={overlay.descriptor.firstStart} confirmed={journal.rows?.find(e => e.source_ref === saved.source_ref && e.id !== saved.id)} failure={outbox.failures.find(f => f.key === overlay?.descriptor.key)?.error} offline={journal.offline} next={slots.find(s => !s.entry && s.start >= slot.end)} capture={s => show('capture',s)} review={e => show('review',{start:e.start_min,end:e.start_min+e.duration_min,entry:e})} {finish}/>
+			{:else if kind === 'capture'}
 				<Capture config={journal.config} date={journal.date} {slot} saved={logged} offline={journal.offline} bind:busy={sheetBusy}
 					skip={(start, end) => skip({ start, end })}/>
 			{:else if kind === 'review' && slot.entry && skipped(slot.entry)}
@@ -283,7 +349,7 @@
 			{:else if kind === 'review' && slot.entry}
 				{@const entry = slot.entry}
 				{#if journal.config.categories.some(c => c.id === entry.category_id)}
-				<Review entry={slot.entry} config={journal.config} done={reviewed} offline={journal.offline} bind:busy={sheetBusy} bind:dirty={sheetDirty}
+				<Review entry={slot.entry} config={journal.config} done={saved => reviewed(entry.id,saved)} remaining={filtered ? pending.length : undefined} offline={journal.offline} bind:busy={sheetBusy} bind:dirty={sheetDirty}
 					created={tag => { if (journal.config && !journal.config.tags.some(t => t.id === tag.id)) journal.config = { ...journal.config, tags: [...journal.config.tags, tag] }; }}/>
 				{:else}
 					<p class="notice">这条记录的分类尚未同步。<button onclick={() => journal.reload()}>重新加载</button></p>
@@ -313,7 +379,12 @@
 	.gap-sheet { display: grid; gap: 12px; } .gap-sheet p { margin: 0; }
 	.gap-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 	.gap-actions button { max-width: 100%; height: auto; min-height: 44px; overflow-wrap: anywhere; }
-	.range { display: flex; }
+	.range { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; }
+	.jump-review { min-height:36px; padding:0 8px; font-size:13px; color:var(--ink); }
+	.jump-review span { color:var(--pink-ink); }
+	#review-heading { scroll-margin-top:16px; }
+	.list-head .seg {margin-left:auto;} .score { align-self:start; min-width:3.5rem; text-align:center; justify-content:center; }
+	.slot.partial { background:var(--pink-soft); } .score.incomplete {border:1px dashed var(--pink-ink);background:var(--pink-soft);color:var(--pink-ink)}
 	.list-head { padding-bottom: 8px; } .list-head h2 { margin: 0; }
 	.slot { width: 100%; display: grid; grid-template-columns: 45px 5px minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 9px 2px; min-height: 56px; text-align: left; border-top: 1px solid var(--line); }
 	.slot i { align-self: stretch; border-radius: 999px; }
