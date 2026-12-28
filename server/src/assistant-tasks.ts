@@ -6,7 +6,7 @@ import { applyChange, fieldsSchema, getTask, idSchema, nextPos, parseTitle, STAT
 
 // 工具定义和实际校验共用同一组字段。服务器维护的来源、同步游标和时间戳不开放给模型。
 const title = z.string().trim().min(1).max(500);
-const editable = fieldsSchema.pick({parent_id:true,pos:true,title:true,tier:true,flag:true,note:true,status:true});
+const editable = fieldsSchema.pick({parent_id:true,pos:true,title:true,tier:true,flag:true,note:true,status:true,due_date:true});
 const child = z.union([title,z.strictObject({title,subtasks:z.array(title).max(60).optional()})]);
 const create = editable.omit({status:true}).extend({title,subtasks:z.array(child).max(60).optional()});
 const update = editable.extend({id:idSchema});
@@ -25,8 +25,8 @@ function tool(name:string,description:string,schema:z.ZodObject) {
 export const taskTools = [
 	tool('list_tasks','查询任务，每页最多 300 项。offset 翻页。parent_id 指定直接父项，null 表示顶层。搜索标题或备注。指定状态时也可查已完成或已取消项。',list),
 	tool('get_task','按 ID 查看任务、完整父级路径和直接子项，包含已完成项。可逐层查询任意深度。',lookup),
-	tool('create_task','新增任务。parent_id 可为任意已有任务或子任务的 ID。subtasks 中每项是标题或含 title、subtasks（孙项标题数组）的对象。',create),
-	tool('update_task','按 ID 仅修改指定字段。parent_id 改父项，null 提到顶层。pos 为同级排序值，flag 为 important 或 star。可将备注、标记、优先级设为 null 清除。',update),
+	tool('create_task','新增任务，可选 due_date（截止日期 YYYY-MM-DD）。parent_id 可为任意已有任务或子任务的 ID。subtasks 中每项是标题或含 title、subtasks（孙项标题数组）的对象。',create),
+	tool('update_task','按 ID 仅修改指定字段。due_date 为可选截止日期 YYYY-MM-DD，设为 null 可清除。parent_id 改父项，null 提到顶层。pos 为同级排序值，flag 为 important 或 star。可将备注、标记、优先级设为 null 清除。',update),
 	tool('delete_task','软删除指定任务及其整棵子树。',lookup)
 ];
 

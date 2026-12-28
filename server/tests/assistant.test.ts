@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createSession, COOKIE } from '../src/auth.ts';
 import { openDb } from '../src/db.ts';
 import { createApp } from '../src/app.ts';
-import { getTask } from '../src/tasks.ts';
+import { applyChange, getTask } from '../src/tasks.ts';
 
 vi.mock('../src/config.ts', async importOriginal => ({ ...await importOriginal<typeof import('../src/config.ts')>(), DEEPSEEK_API_KEY:'test-key' }));
 
@@ -427,4 +427,182 @@ it('opens bounded read tools for statistics, schedule gaps, journal suggestions 
 	expect(result(4).settings.unit_min).toBe(10);
 	await post('/approvals/'+(await getState()).approvals[0].id,{decision:'approve'});
 	expect(db.prepare('SELECT unit_min FROM time_settings').get()?.unit_min).toBe(15);
+});
+
+it('continues past the former eight-round model limit',async()=>{
+	const upstream=vi.fn();
+	for(let i=0;i<10;i++)upstream.mockResolvedValueOnce(toolStream('get_task_stats',{}));
+	upstream.mockResolvedValueOnce(reply('十轮查询已完成。'));
+	vi.stubGlobal('fetch',upstream);
+	const stream=await (await post('/chat',{message:'持续核对十步'})).text();
+	expect(upstream).toHaveBeenCalledTimes(11);
+	expect(stream).toContain('十轮查询已完成。');
+	expect(stream).toContain('"tools":10');
+	expect(stream).not.toContain('查询次数已达上限');
+});
+
+it('optionally executes task, journal and plan writes while keeping deletes behind approval',async()=>{
+	await request('/settings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_execute:true})});
+	const upstream=vi.fn()
+		.mockResolvedValueOnce(toolStream('create_task',{title:'自动新增',due_date:'2026-12-31'}))
+		.mockResolvedValueOnce(toolStream('create_time_entry',{date:'2026-12-31',start_min:600,duration_min:30,category_id:'growth',title:'自动日迹'}))
+		.mockResolvedValueOnce(toolStream('create_plan',{date:'2026-12-31',start_min:660,duration_min:30,title:'自动计划'}))
+		.mockResolvedValueOnce(reply('已完成。'));
+	vi.stubGlobal('fetch',upstream);
+	const stream=await (await post('/chat',{message:'新增一条截止周四的任务'})).text();
+	expect(stream).toContain('event: mutated');
+	expect(stream.match(/event: mutated/g)).toHaveLength(3);
+	expect(stream).not.toContain('event: approval');
+	expect(getTask(db,String(db.prepare("SELECT id FROM task WHERE title='自动新增'").get()!.id))?.due_date).toBe('2026-12-31');
+	expect(db.prepare("SELECT count(*) AS n FROM time_entry WHERE json_extract(data,'$.title')='自动日迹'").get()?.n).toBe(1);
+	expect(db.prepare("SELECT count(*) AS n FROM assistant_plan WHERE title='自动计划'").get()?.n).toBe(1);
+	applyChange(db,{id:'remove-me',updated_at:new Date().toISOString(),fields:{title:'需要审批删除'}});
+	vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(toolStream('delete_task',{id:'remove-me'})));
+	const pending=await (await post('/chat',{message:'删除任务'})).text();
+	expect(pending).toContain('event: approval');
+	expect(getTask(db,'remove-me')?.deleted_at).toBeNull();
+});
+
+it('rolls back one auto-executed tool batch when any operation conflicts',async()=>{
+	await request('/settings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_execute:true})});
+	const upstream=vi.fn().mockResolvedValueOnce(sse([{choices:[{delta:{tool_calls:[
+		{index:0,id:'p1',type:'function',function:{name:'create_plan',arguments:JSON.stringify({date:'2026-12-31',start_min:600,duration_min:60,title:'第一段'})}},
+		{index:1,id:'p2',type:'function',function:{name:'create_plan',arguments:JSON.stringify({date:'2026-12-31',start_min:630,duration_min:60,title:'冲突段'})}}
+		]},finish_reason:'tool_calls'}]}])).mockResolvedValueOnce(reply('计划冲突，未创建。'));
+	vi.stubGlobal('fetch',upstream);
+	const result=await (await post('/chat',{message:'安排两段计划'})).text();
+	expect(result).toContain('event: tool_error');
+	expect(result).not.toContain('event: approval');
+	expect(db.prepare('SELECT count(*) AS n FROM assistant_plan').get()?.n).toBe(0);
+	const follow=JSON.parse(upstream.mock.calls[1][1].body).messages;
+	expect(follow.at(-2).content).toContain('rolled_back');
+	expect(follow.at(-1).content).toContain('该时段已有计划');
+});
+
+async function pendingChat() {
+	let release!: (response: Response) => void;
+	const gate = new Promise<Response>(resolve => { release = resolve; });
+	const upstream = vi.fn().mockReturnValueOnce(gate);
+	vi.stubGlobal('fetch', upstream);
+	const response = await post('/chat', {message:'创建一个任务'}, true);
+	const reader = response.body!.getReader();
+	const decoder = new TextDecoder();
+	let body = '';
+	async function read() {
+		const part = await reader.read();
+		if (part.done) return false;
+		body += decoder.decode(part.value, {stream:true});
+		return true;
+	}
+	while (!body.includes('\n\n')) {
+		if (!await read()) throw new Error('run 事件未发送');
+	}
+	const runId = JSON.parse(body.match(/event: run\ndata: (.+)/)![1]).id;
+	async function finish(reply: Response) {
+		release(reply);
+		while (await read()) { /* 读取剩余事件 */ }
+		return body;
+	}
+	return {runId, upstream, finish};
+}
+
+const setAuto = (auto_execute: boolean) => request('/settings', {
+	method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({auto_execute})
+});
+
+it('queues a steering message until the current model step completes, then skips stale writes',async()=>{
+	await setAuto(true);
+	const {runId, upstream, finish} = await pendingChat();
+	upstream.mockResolvedValueOnce(reply('已按新指令调整。'));
+	const accepted=await post('/steer',{run_id:runId,message:'先不要创建旧方向任务'});
+	expect(accepted.status).toBe(202);
+	const body=await finish(toolStream('create_task',{title:'旧方向任务'}));
+	expect(body).toContain('event: steered');
+	expect(body).toContain('已按新指令调整。');
+	expect(db.prepare('SELECT count(*) AS n FROM task').get()?.n).toBe(0);
+	const next=JSON.parse(upstream.mock.calls[1][1].body);
+	expect(JSON.stringify(next.messages)).toContain('先不要创建旧方向任务');
+});
+
+it('requires approval if automatic execution was disabled during a model request', async () => {
+	await setAuto(true);
+	const {finish} = await pendingChat();
+	await setAuto(false);
+	const body = await finish(toolStream('create_task', {title:'等待审批'}));
+	expect(body).toContain('event: approval');
+	expect(db.prepare('SELECT count(*) AS n FROM task').get()?.n).toBe(0);
+});
+
+it('discards an old automatic write when the first conversation is cleared', async () => {
+	await setAuto(true);
+	const {finish} = await pendingChat();
+	await request('/messages', {method:'DELETE'});
+	await finish(toolStream('create_task', {title:'已取消'}));
+	expect(db.prepare('SELECT count(*) AS n FROM task').get()?.n).toBe(0);
+	expect((await getState()).messages.map((m:any)=>m.kind)).toEqual(['event']);
+});
+
+it('keeps accepted steering instructions if the model step fails', async () => {
+	const {runId,finish} = await pendingChat();
+	expect((await post('/steer', {run_id:runId, message:'改成周三'})).status).toBe(202);
+	await finish(new Response(null, {status:503}));
+	expect((await getState()).messages.map((m:any)=>m.content)).toContain('改成周三');
+});
+
+it('keeps a pending approval intact while another request is active', async () => {
+	const approval = await propose('create_task', {title:'稍后审批'});
+	const {finish} = await pendingChat();
+	const res = await post('/approvals/'+approval.id, {decision:'approve'});
+	await finish(reply('完成'));
+	expect(res.status).toBe(409);
+	expect((await getState()).approvals[0].id).toBe(approval.id);
+});
+
+it('preserves automatic write receipts if the reply fails and the user continues', async () => {
+	await setAuto(true);
+	const upstream = vi.fn()
+		.mockResolvedValueOnce(toolStream('create_task', {title:'只建一次'}))
+		.mockResolvedValueOnce(new Response(null, {status:503}))
+		.mockResolvedValueOnce(reply('已完成'));
+	vi.stubGlobal('fetch', upstream);
+	const result = await (await post('/chat',{message:'新增任务'})).text();
+	expect(result).toContain('已自动执行 1 项');
+	await (await post('/chat',{message:'继续'})).text();
+	const created = db.prepare('SELECT id FROM task').get()!;
+	expect(upstream.mock.calls[2][1].body).toContain(created.id);
+});
+
+it('checks the original task version once per batch and resumes only the pending operations', async () => {
+	await setAuto(true);
+	applyChange(db,{id:'task',updated_at:new Date().toISOString(),fields:{title:'原任务'}});
+	const calls = [
+		{name:'update_task', args:{id:'task',title:'周报'}},
+		{name:'update_task', args:{id:'task',due_date:'2026-12-31'}},
+		{name:'create_tag', args:{kind:'person',name:'小王'}}
+	].map(({name,args},index)=>({index,id:'c'+index,type:'function',function:{name,arguments:JSON.stringify(args)}}));
+	const upstream = vi.fn()
+		.mockResolvedValueOnce(sse([{choices:[{delta:{tool_calls:calls},finish_reason:'tool_calls'}]}]))
+		.mockResolvedValueOnce(reply('已处理'));
+	vi.stubGlobal('fetch',upstream);
+	const stream = await (await post('/chat',{message:'修改标题与截止日，再添加人物'})).text();
+	expect(stream).toContain('event: mutated');
+	expect(getTask(db,'task')).toMatchObject({title:'周报',due_date:'2026-12-31'});
+	const pending = (await getState()).approvals[0];
+	expect(pending.actions.map((a:any)=>a.name)).toEqual(['create_tag']);
+	const rev = getTask(db,'task')!.rev;
+	expect((await post('/approvals/'+pending.id,{decision:'approve'})).status).toBe(200);
+	expect(getTask(db,'task')!.rev).toBe(rev);
+	const {messages} = JSON.parse(upstream.mock.calls[1][1].body);
+	expect(messages.filter((m:any)=>m.role==='tool').map((m:any)=>m.tool_call_id)).toEqual(['c0','c1','c2']);
+	expect(messages.some((m:any)=>m.content?.includes('自动执行结果'))).toBe(false);
+});
+
+it('does not execute a truncated model response or accept invalid steering input', async () => {
+	expect((await post('/steer',{message:'缺少运行 ID'})).status).toBe(400);
+	await setAuto(true);
+	const call = {index:0,id:'partial',type:'function',function:{name:'create_task',arguments:'{"title":"残缺任务"}'}};
+	vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(sse([{choices:[{delta:{tool_calls:[call]},finish_reason:'length'}]}])));
+	const body = await (await post('/chat',{message:'创建任务'})).text();
+	expect(body).toContain('event: error');
+	expect(db.prepare('SELECT count(*) AS n FROM task').get()?.n).toBe(0);
 });

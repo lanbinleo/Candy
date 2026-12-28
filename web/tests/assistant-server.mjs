@@ -10,6 +10,12 @@ globalThis.fetch = async (url, init) => {
 	if (url !== 'https://api.deepseek.com/chat/completions') throw Error('unexpected request');
 	const { messages } = JSON.parse(init.body);
 	const resume = messages.at(-1).role === 'tool';
+	if (messages.at(-1).content === '确认一下') {
+		return new Response('data: '+JSON.stringify({choices:[{delta:{content:'已确认保存结果。'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
+	}
+	if (messages.at(-1).content === '先别查了') {
+		return new Response('data: '+JSON.stringify({choices:[{delta:{content:'已按新指令停止旧方向工作。'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
+	}
 	if (messages.at(-1).content==='检查进度') {
 		return new Response(new ReadableStream({
 			async start(stream) {

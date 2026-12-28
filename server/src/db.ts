@@ -74,6 +74,7 @@ CREATE INDEX IF NOT EXISTS idx_assistant_plan_date ON assistant_plan(date,start_
 CREATE TABLE IF NOT EXISTS assistant_settings (
   id INTEGER PRIMARY KEY CHECK(id=1),
   show_tool_details INTEGER NOT NULL DEFAULT 0,
+  auto_execute INTEGER NOT NULL DEFAULT 0,
   web_enabled INTEGER NOT NULL DEFAULT 1,
   proactive_daily INTEGER NOT NULL DEFAULT 0,
   proactive_review INTEGER NOT NULL DEFAULT 0,
@@ -95,6 +96,9 @@ export function openDb(path: string): DatabaseSync {
 	const db = new DatabaseSync(path);
 	db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
 	db.exec(SCHEMA);
+	if (!db.prepare("SELECT 1 FROM pragma_table_info('assistant_settings') WHERE name='auto_execute'").get()) {
+		db.exec('ALTER TABLE assistant_settings ADD COLUMN auto_execute INTEGER NOT NULL DEFAULT 0');
+	}
 	if (!db.prepare("SELECT 1 FROM pragma_table_info('task') WHERE name='due_date'").get()) {
 		db.exec('ALTER TABLE task ADD COLUMN due_date TEXT');
 	}

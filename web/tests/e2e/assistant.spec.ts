@@ -178,15 +178,59 @@ test('真实审批显示子任务，刷新后定位到底部，提交即同步�
 		}
 		await page.evaluate(()=>localStorage.setItem('candy-time-v1:config','stale'));
 		await accept.click();
+		await input.fill('确认一下');
+		const steer = page.getByRole('button',{name:'发送指令接管'});
+		await expect(steer).toBeEnabled();
+		await steer.click();
 		await expect.poll(()=>page.evaluate(()=>localStorage.getItem('candy-time-v1:config'))).toBeNull();
 		await expect.poll(()=>page.evaluate(()=>localStorage.getItem('candy-tasks'))).toContain('出行打包清单');
 		await expect(page.getByText('已经把出行打包清单和日迹保存好了。')).toBeVisible();
+		await expect(page.getByText('已确认保存结果。',{exact:true})).toBeVisible();
 		await expect(accept).toHaveCount(0);
 		await page.getByRole('link',{name:'清单',exact:true}).click();
 		await expect(page.getByTestId('title')).toHaveCount(4);
 		await expect(page.getByTestId('title').nth(2)).toHaveValue('检查有效期');
 		await expect(page.getByTestId('title').first()).toHaveValue('出行打包清单');
 	} finally { server.kill(); }
+});
+
+test('AI 运行中允许提交追加指令，完成当前步骤后切换工作方向',async({page},info)=>{
+	const server=spawn(process.execPath,['../web/tests/assistant-server.mjs'],{
+		cwd:'../server',env:{...process.env,CANDY_PASSWORD_HASH:info.config.webServer!.env!.CANDY_PASSWORD_HASH}
+	});
+	try {
+		const [line]=await once(server.stdout,'data');
+		const url=String(line).match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+		await page.goto(url+'/login');
+		await page.getByTestId('password').fill('e2e-pass');
+		await page.getByTestId('login-submit').click();
+		await page.getByTestId('quick-add').waitFor();
+		await page.getByRole('link',{name:'AI',exact:true}).click();
+		const input=page.getByLabel('给 AI 助理发消息');
+		await input.fill('检查进度');
+		await input.press('Enter');
+		await expect(page.locator('.preview')).toContainText('核对修改项');
+		await input.fill('先别查了');
+		await page.getByRole('button',{name:'发送指令接管'}).click();
+		await expect(page.getByText('新指令已排队，当前步骤完成后接入')).toBeVisible();
+		await expect(page.getByText('已按新指令停止旧方向工作。')).toBeVisible({timeout:10000});
+		await expect(page.getByText('先别查了',{exact:true})).toBeVisible();
+		await expect(page.getByRole('button',{name:'批准所选并执行'})).toHaveCount(0);
+	} finally { server.kill(); }
+});
+
+test('AI 设置明确展示自动执行范围且默认关闭',async({page})=>{
+	await login(page);
+	const now=new Date().toISOString();
+	await page.route('**/api/assistant/state',route=>route.fulfill({json:{
+		enabled:true,messages:[],approvals:[],memory:{content:'',version:0,updated_at:now},
+		settings:{show_tool_details:0,auto_execute:0,web_enabled:1,proactive_daily:0,proactive_review:0,proactive_weekly:0},plans:[]
+	}}));
+	await page.getByRole('link',{name:'AI',exact:true}).click();
+	await page.getByRole('button',{name:'AI 设置'}).click();
+	const toggle=page.getByLabel('允许 AI 自动执行部分写入');
+	await expect(toggle).not.toBeChecked();
+	await expect(page.getByText('删除、标签、分类、日迹设置及长期记忆仍需逐项审批。')).toBeVisible();
 });
 
 async function snapshot(page: Page, path: string) {

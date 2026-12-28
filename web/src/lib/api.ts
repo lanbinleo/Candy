@@ -77,6 +77,7 @@ export const api = {
 	voice: (audio: Blob, signal: AbortSignal) => req<VoiceResult>('POST', '/voice', audio, undefined, signal),
 	voiceTranscribe: (audio: Blob, signal: AbortSignal) => req<{transcript:string}>('POST','/voice/transcribe',audio,undefined,signal),
 	assistantState: () => req<AssistantState>('GET','/assistant/state'),
+	assistantSteer: (run_id:string,message:string) => req<{accepted:boolean;queued:number}>('POST','/assistant/steer',{run_id,message}),
 	assistantMemory: (content:string) => req<{version:number;updated_at:string}>('PATCH','/assistant/memory',{content}),
 	assistantSettings: (settings:Record<string,boolean>) => req<Record<string,any>>('PATCH','/assistant/settings',settings),
 	assistantReviewMemory: () => req<unknown>('POST','/assistant/memory/review',{}),

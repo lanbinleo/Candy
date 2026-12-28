@@ -5,7 +5,7 @@
 	import { invalidateJournal } from '#lib/time/storage.ts';
 	import { onMount, tick } from 'svelte';
 	import VoiceInput from '#lib/VoiceInput.svelte';
-	import { api, errorText, type AssistantApproval, type AssistantMessage, type AssistantState } from '#lib/api.ts';
+	import { api, ApiError, errorText, type AssistantApproval, type AssistantMessage, type AssistantState } from '#lib/api.ts';
 	import { renderAssistantMarkdown } from '#lib/assistant-markdown.ts';
 
 	let assistantState=$state<AssistantState|null>(null);
@@ -14,6 +14,8 @@
 	let draftMessages=$state<AssistantMessage[]>([]);
 	let approvalSelection=$state<Record<string,boolean[]>>({});
 	let liveText=$state(''), toolCount=$state(0), toolNames=$state<string[]>([]);
+	let activeRunId=$state('');
+	let steeringQueue=$state<{id:string;text:string}[]>([]);
 	let scroll: HTMLDivElement, thread: HTMLDivElement, editor: HTMLTextAreaElement;
 	let following = true, initialScrollDone = false;
 	let plansOpen = $state(false);
@@ -27,7 +29,7 @@
 	let issue=$state('');
 	let thought=$state('');
 	const matches=$derived(/^\/[a-z]*$/i.test(input.trim()) ? commands.filter(([name])=>name.startsWith(input.trim().toLowerCase())) : []);
-	const canSend = $derived(input.trim() && !sending && !busy && online && (assistantState?.enabled || matches.length));
+	const canSend = $derived(input.trim() && online && (sending ? !!activeRunId : !busy && (assistantState?.enabled || matches.length)));
 	const messages=$derived(assistantState?.messages??[]);
 	const boundary=$derived(messages.findLastIndex(m=>m.kind==='new_thread'));
 	let idleTimer:ReturnType<typeof setTimeout>|undefined;
@@ -48,7 +50,7 @@
 		try {
 			const state = await api.assistantState();
 			if (current !== revision) return;
-			if (completed) { draftMessages=[]; liveText=''; thought=''; sending=false; }
+			if (completed) { draftMessages=[]; liveText=''; thought=''; sending=false; activeRunId=''; steeringQueue=[]; }
 			assistantState=state;
 			if (!memoryOpen) memoryDraft=assistantState.memory.content;
 			loading=false;
@@ -142,13 +144,28 @@
 	async function send() {
 		if (!canSend) return;
 		const message = input.trim();
+		if (sending) {
+			const runId = activeRunId;
+			const item={id:'steer-'+crypto.randomUUID(),text:message};
+			input='';
+			error='';
+			steeringQueue=[...steeringQueue,item];
+			try { await api.assistantSteer(runId,message); }
+			catch(e) {
+				steeringQueue=steeringQueue.filter(x=>x.id!==item.id);
+				input = input ? item.text+'\n'+input : item.text;
+				if (activeRunId === runId && e instanceof ApiError && e.code === 'ASSISTANT_IDLE') activeRunId='';
+				error=errorText(e);
+			}
+			return;
+		}
 		if (matches.length) {
 			const exact=matches.find(([name])=>name===message.toLowerCase());
 			await command(exact?.[0]??'/help');
 			return;
 		}
 		following = true;
-		input='';error='';sending=true;liveText='';toolCount=0;toolNames=[];scheduleIdle();
+		input='';error='';sending=true;liveText='';activeRunId='';steeringQueue=[];toolCount=0;toolNames=[];scheduleIdle();
 		const created_at=new Date().toISOString();
 		draftMessages=[{id:'local-'+crypto.randomUUID(),role:'user',content:message,kind:'message',meta:{},created_at}];
 		await run('/chat',{message});
@@ -179,18 +196,22 @@
 			if (assistantState) assistantState.messages.push({
 				id:'approved-'+approval.id,role:'system',kind:'event',content:'审批通过',meta:{},created_at:new Date().toISOString()
 			});
-			const names = body.indices!.map(i=>approval!.actions[i].name);
+			await syncChanges(body.indices!.map(i=>approval!.actions[i].name));
+		}
+		async function syncChanges(names: string[]) {
 			if (names.some(name=>/_(time_entry|tag|category|time_settings)$/.test(name))) {
 				invalidateJournal({type:'config',summaries:true});
 			}
 			try { localStorage.setItem('candy-assistant-change',crypto.randomUUID()); } catch {}
 			await store.sync();
 			if (names.some(name=>name.endsWith('_plan') || name==='update_memory')) {
-				const state=await api.assistantState();
-				if (assistantState) {
-					assistantState.plans=state.plans;
-					assistantState.memory=state.memory;
-				}
+				try {
+					const state=await api.assistantState();
+					if (assistantState) {
+						assistantState.plans=state.plans;
+						assistantState.memory=state.memory;
+					}
+				} catch (e) { error=errorText(e); }
 			}
 			if (!store.online || store.error) error='改动已保存，暂时无法同步清单。联网后会自动重试。';
 		}
@@ -199,7 +220,11 @@
 				method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json',Accept:'text/event-stream'},
 				body:JSON.stringify(body)
 			});
-			if(!response.ok){const json=await response.json().catch(()=>null);throw new Error(json?.error?.message??'智能体请求失败');}
+			if (!response.ok) {
+				const json = await response.json().catch(()=>null);
+				if (body.message) input = input ? body.message+'\n'+input : body.message;
+				throw new Error(json?.error?.message ?? '智能体请求失败');
+			}
 			if (approval && response.headers.get('content-type')?.includes('application/json')) {
 				await response.json();
 				await committed();
@@ -213,7 +238,9 @@
 					const packet=buffer.slice(0,end);buffer=buffer.slice(end+2);
 					const event=packet.match(/^event:\s*(.+)$/m)?.[1]?.trim();const data=packet.match(/^data:\s*(.+)$/m)?.[1];if(!data)continue;
 					let payload:any;try{payload=JSON.parse(data)}catch{continue;}
+					if(event==='run') activeRunId=payload.id;
 					if(event==='committed') await committed();
+					if(event==='mutated') await syncChanges(payload.names ?? []);
 					if(event==='tool_error' || event==='rolled_back') {
 						issue=payload.message;
 						if(event==='rolled_back') {
@@ -227,6 +254,21 @@
 					if(event==='delta' || event==='tool') thought='';
 					if(event==='delta'){liveText+=payload.text;}
 					if(event==='tool'){toolCount=Math.max(toolCount,payload.count??0);if(payload.name&&!toolNames.includes(payload.name))toolNames=[...toolNames,payload.name];}
+					if (event === 'steered') {
+						if (liveText.trim()) draftMessages.push({
+							id:'interim-'+crypto.randomUUID(), role:'assistant', content:liveText,
+							kind:'message', meta:{interim:true}, created_at:new Date().toISOString()
+						});
+						for (const item of payload.messages as AssistantMessage[]) {
+							const index = steeringQueue.findIndex(queued => queued.text === item.content);
+							if (index >= 0) steeringQueue.splice(index,1);
+							draftMessages.push(item);
+						}
+						liveText = '';
+						thought = '';
+						issue = '';
+					}
+					if (event === 'approval' || event === 'done' || event === 'error') activeRunId = '';
 					if(event==='error' && !payload.message)error='智能体请求失败';
 				}
 			}
@@ -239,7 +281,7 @@
 			}
 		} finally {
 			await refresh(true);
-			sending=false;
+			sending=false;activeRunId='';steeringQueue=[];
 			scheduleIdle();
 			scheduleCompaction(new Date().toISOString());
 		}
@@ -312,6 +354,8 @@
 			<div class="settings">
 			{#if error}<div class="notice warn" role="alert">{error}</div>{/if}
 			<label class="switch-row"><span>显示工具详情</span><input type="checkbox" checked={!!assistantState?.settings?.show_tool_details} onchange={e=>setting('show_tool_details',e.currentTarget.checked)}/></label>
+			<label class="switch-row"><span>允许 AI 自动执行部分写入</span><input type="checkbox" checked={!!assistantState?.settings?.auto_execute} onchange={e=>setting('auto_execute',e.currentTarget.checked)}/></label>
+			<div class="setting-note">开启后可自动新增或修改待办、日迹和计划。删除、标签、分类、日迹设置及长期记忆仍需逐项审批。</div>
 			<label class="switch-row"><span>允许联网搜索与读取网页</span><input type="checkbox" checked={assistantState?.settings?.web_enabled!==0} onchange={e=>setting('web_enabled',e.currentTarget.checked)}/></label>
 			<div class="section-label">主动功能（打开助理时显示）</div>
 			<label class="switch-row"><span>每日重点</span><input type="checkbox" checked={!!assistantState?.settings?.proactive_daily} onchange={e=>setting('proactive_daily',e.currentTarget.checked)}/></label>
@@ -425,6 +469,11 @@
 					{/if}
 				</article>
 			{/if}
+			{#if steeringQueue.length}
+				<div class="steering-queued" role="status">新指令已排队，当前步骤完成后接入
+					{#each steeringQueue as item}<span>{item.text}</span>{/each}
+				</div>
+			{/if}
 			{#if error && !settingsOpen}<div class="notice warn" role="alert">{error}</div>{/if}
 			{#if assistantState && !assistantState.enabled}
 				<div class="notice warn">AI 对话未启用。请在服务器 .env 中配置 DEEPSEEK_API_KEY 并重启 Candy。</div>
@@ -440,10 +489,10 @@
 		</div>
 	{/if}
 	<div class="quick-entry composer">
-		<textarea bind:this={editor} bind:value={input} rows="1" placeholder="发消息或输入 /" oninput={()=>help=false} aria-label="给 AI 助理发消息"
+		<textarea bind:this={editor} bind:value={input} rows="1" placeholder={sending ? '输入新指令，当前步骤完成后接入…' : '发消息或输入 /'} oninput={()=>help=false} aria-label="给 AI 助理发消息"
 			onkeydown={e=>{if(e.key==='Escape'){help=false;if(matches.length)input='';}if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}}}></textarea>
 		<VoiceInput mode="transcript" onTranscript={onVoice}/>
-		<button class="submit tap" aria-label="发送" disabled={!canSend} onclick={send}>
+		<button class="submit tap" aria-label={sending?'发送指令接管':'发送'} title={sending?'当前步骤完成后接入新指令':'发送'} disabled={!canSend} onclick={send}>
 			<svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
 		</button>
 	</div>
@@ -508,6 +557,9 @@
 	.plan-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 	.plan-row small, .section-label { color: var(--muted); font-size: 13px; }
 	.section-label, .settings .wrap-row { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 8px; }
+	.setting-note { color: var(--muted); font-size: 12px; line-height: 1.5; }
+	.steering-queued { align-self: flex-end; max-width: 88%; display: grid; gap: 4px; padding: 8px 12px; border-radius: var(--r-sm); background: var(--soft); color: var(--muted); font-size: 12px; }
+	.steering-queued span { color: var(--ink); overflow-wrap: anywhere; }
 	.memory-editor { display: grid; gap: 6px; color: var(--muted); font-size: 13px; margin: 14px 0; }
 	.memory-editor textarea { width: 100%; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px; background: var(--soft); color: var(--ink); resize: vertical; font-size: 16px; line-height: 1.5; }
 </style>

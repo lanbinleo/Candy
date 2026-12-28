@@ -8,6 +8,8 @@
 - **时间**：ISO 8601 UTC，如 `2026-01-01T10:15:00.000Z`。「今天/本周/连续天数」按 `TZ_APP` 计算，默认 `Asia/Shanghai`。
 - **请求体上限**：1 MB
 
+`GET /api/health` 无需鉴权，返回服务端当前时间与业务时区（`time_zone`）。
+
 ---
 
 ## 一、任务对象 Task
@@ -27,6 +29,7 @@
 | `created_at` | string | 创建时间（UTC ISO） |
 | `updated_at` | string | 最后修改时间 |
 | `completed_at` | string \| null | 完成时间 |
+| `due_date` | string \| null | 可选截止日期，`YYYY-MM-DD`；只代表最晚完成日 |
 | `deleted_at` | string \| null | 软删除时间 |
 | `rev` | number | 单调递增的同步游标，只读 |
 
@@ -34,6 +37,7 @@
 
 - 只有顶层任务会进「糖果罐」（`/stats` 的 `candies`）；子项各自记完成时间，用于时间线与热力图。
 - `status` 改成 `done` 且没给 `completed_at` 时，服务端自动补当前时间；改成其他状态会自动清空 `completed_at`。
+- `due_date` 可设为 `null` 清除，不填时默认为空；只校验有效日历日期，不隐含时区或时刻。
 - 删除是**软删除**，且会连同整棵子树一起标记。
 - 新建顶层任务时，标题以 `T1`~`T4` 开头会被自动识别成 Tier 并从标题里剥掉（`"T2 复习化学"` → `title="复习化学"`, `tier=2`）。
 
@@ -67,7 +71,7 @@ GET /api/tasks?status=todo&tier=1&parent_id=null
 POST /api/tasks
 Content-Type: application/json
 
-{ "title": "T2 复习化学", "parent_id": null, "source": "my-agent", "source_ref": "mail-12345" }
+{ "title": "T2 复习化学", "parent_id": null, "due_date": "2026-12-31", "source": "my-agent", "source_ref": "mail-12345" }
 ```
 
 - `id` 可省略（服务端生成 UUID），也可自带以保证重放安全。
@@ -302,18 +306,22 @@ while True:
 | `GET /state` | 返回消息、待审批操作及预览、记忆、计划、设置和业务时区。最新的 `new_thread` 标记之后为当前对话。 |
 | `POST /new` | 传 `{}` 开始新对话。有待审批操作时先返回 400，用户确认取消后传 `{"cancelPending":true}`。成功返回 204。 |
 | `POST /chat` | 传 `{"message":"查一下最近的通勤"}`，返回 SSE。 |
+| `POST /steer` | 传 `{"run_id":"…","message":"先查昨天"}`，把新指令排在当前模型步骤后处理。 |
+| `PATCH /settings` | 可传 `{"auto_execute":true}` 开启部分写入自动执行。默认关闭。 |
 | `POST /approvals/:id` | 传 `{"decision":"approve","indices":[0]}` 执行从零开始的所选项，省略索引批准全部。`reject` 拒绝整批。已处理的审批不能重放。 |
 | `DELETE /messages` | 清空全部对话，取消待审批项，保留业务数据和长期记忆。 |
 
-审批请求带 `Accept: text/event-stream` 时，先返回 `committed` 或 `rolled_back`，再继续输出助理回复。普通 JSON 请求会等待续接，回滚返回 400。聊天流中 `thinking` 是思考预览，`delta` 是答复正文，`tool` 提供调用进度，`tool_error` 表示可修正的调用错误，`approval` 表示需确认的新方案，`done` 提供消息 ID，`error` 包含用户可读的 `message` 与诊断用的 `code`（如 `MODEL_HTTP_400`、`INTERRUPTED`、`AGENT_FAILED`）。收到 `committed` 后即使续答中断也不得重发审批。连续审批只重建模型上下文，不重复执行之前的工具。
+聊天与审批续答共用一个运行状态。处理期间再提交聊天或审批会收到 409（`ASSISTANT_BUSY`）。向当前运行追加指令成功返回 202，运行已结束或 ID 不匹配时返回 409（`ASSISTANT_IDLE`）。开始新对话或清空对话会停止旧请求尚未执行的操作。
+
+审批请求带 `Accept: text/event-stream` 时，先返回 `committed` 或 `rolled_back`，再继续输出助理回复。普通 JSON 请求会等待续接，回滚返回 400。聊天流中 `run` 提供运行 ID，`thinking` 是思考预览，`delta` 是答复正文，`tool` 提供调用进度，`mutated` 表示自动执行的写入已提交，`steered` 以 `messages` 和 `count` 返回已接入的追加指令及数量，`tool_error` 表示可修正的调用错误，`approval` 表示需确认的新方案，`done` 提供消息 ID，`error` 包含用户可读的 `message` 与诊断用的 `code`（如 `MODEL_HTTP_400`、`INTERRUPTED`、`AGENT_FAILED`）。模型工具轮次没有固定次数上限，每个模型步骤仍有 120 秒超时。Steer 不打断当前步骤，已完成写入不回滚。收到 `committed` 后即使续答中断也不得重发审批。连续审批只重建模型上下文，不重复执行之前的工具。
 
 ### 业务工具
 
 | 工具 | 参数和返回内容 |
 |---|---|
 | `list_tasks`、`get_task` | 标题及备注搜索，支持按父项、状态、优先级、标记过滤，`offset` 翻页，每页最多 300 项。按 ID 返回任务、祖先路径和直接子项。 |
-| `create_task` | 可传任意现有 `parent_id`。新树示例为 `{"title":"出行","subtasks":[{"title":"证件","subtasks":["护照"]},"衣物"]}`。 |
-| `update_task`、`delete_task` | ID 加待修改字段。父级传 null 可移到顶层。删除整个子树。审批检查目标版本。 |
+| `create_task` | 可传任意现有 `parent_id` 和可选 `due_date`。新树示例为 `{"title":"出行","subtasks":[{"title":"证件","subtasks":["护照"]},"衣物"]}`。 |
+| `update_task`、`delete_task` | ID 加待修改字段。父级传 null 可移到顶层，`due_date:null` 清除截止日。删除整个子树。审批检查目标版本。 |
 | `get_task_stats` | 糖果罐、连续天数、优先级及最近 30 天完成趋势。 |
 | `search_journal` | 支持 `query`、`match`（exact、contains、similar）、`from`、`to`、`person`、`location`、`category`、`task_id`、`reviewed`、`offset`、`limit`。返回总数、总分钟数、下一页偏移和条目。默认 20 条，最多 50 条。 |
 | `get_time_entry`、`get_day_journal`、`get_time_summary` | 按 ID 查详情、按日期查记录、按起止日期查统计。统计跨度最多 366 天。 |
@@ -325,3 +333,5 @@ while True:
 | `search_web`、`fetch_webpage` | 按联网设置搜索或读取公开网页。 |
 
 每个工具结果带时间。失败结果包括 `tool`、`code`、`message`、`fields`、`written` 和 `hint`。待修正、跳过、已回滚和已执行的操作分别标记为 `deferred`、`skipped`、`rolled_back` 和 `executed`。详见[助理使用说明](06-assistant.md)。
+
+开启 `auto_execute` 后，新增和修改待办、日迹及 AI 计划会在 Candy 内立即提交并继续同步。删除、memory、日迹设置、标签与分类维护仍然需要审批。关闭后恢复全部写入审批。
