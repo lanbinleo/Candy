@@ -81,6 +81,17 @@
 		</section>
 
 		<section>
+			<label class="label" for="task-due-date">截止日期</label>
+			<div class="due-edit">
+				<input id="task-due-date" aria-label="截止日期" type="date" max="9999-12-31" value={t.due_date ?? ''}
+					onchange={e => {
+						if (e.currentTarget.reportValidity()) store.edit(id, { due_date: e.currentTarget.value || null });
+					}} />
+				{#if t.due_date}<button class="clear-date" onclick={() => store.edit(id, { due_date: null })}>清除</button>{/if}
+			</div>
+		</section>
+
+		<section>
 			<span class="label">子任务 {kids.length || ''}</span>
 			{#each kids as k (k.id)}
 				<div class="kid">
@@ -129,6 +140,9 @@
 	.chip { height: 40px; padding: 0 16px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); font-size: 14px; color: var(--muted); transition: color var(--dur-fast), background-color var(--dur-fast), border-color var(--dur-fast); }
 	.chip.on { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
 	.chip.done.on { background: var(--pink); border-color: var(--pink); color: var(--on-pink); }
+	.due-edit { display: flex; align-items: center; gap: 8px; }
+	.due-edit input { min-width: 0; min-height: 44px; width: min(100%, 240px); padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--soft); color: var(--ink); font-size: 15px; }
+	.clear-date { min-height: 44px; padding: 0 10px; color: var(--muted); font-size: 14px; }
 	.sep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
 	.kid { display: flex; align-items: center; gap: 4px; min-height: 46px; border-bottom: 1px solid var(--line); }
 	.tick { width: 36px; height: 44px; display: grid; place-items: center; flex: none; }

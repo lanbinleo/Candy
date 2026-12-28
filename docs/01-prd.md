@@ -17,6 +17,8 @@
 | 多端更新 | 回到前台立即拉增量 + 每 30 秒轮询 `GET /api/sync?since=`；以后需要实时再升级 SSE |
 | 前端 | 手机与电脑两套布局（手机底栏 + 底部弹层，电脑侧栏 + 居中对话框） |
 | 强调色 | 粉色（浅泡泡粉 #ffb3d9，不用玫红） |
+| Todo 日期 | 可选截止日，精确到天；默认清单不变，可在页内切换月历。月历只展示 Todo 截止日，拖动单项只改该任务截止日。 |
+| 到期提示 | 打开清单时显示今天截止和已过期数量；任务行持续标出过期。不开启后台推送。 |
 | 导入导出 | 一次性脚本导入 `TODO LIST.md`；可选定时导出只读 `TODO.md`；JSON 全量备份/恢复 |
 | 历史完成时间 | 从 `TODO LIST.md` 的 git 历史还原：某任务首次从「未勾选」变「已勾选」的那次提交时间即完成时间；确实还原不出的才记哨兵 1970（只计累计、不计日期） |
 | 糖果罐物理 | matter-js 刚体，糖果逐颗落入堆叠；全部静止后的摆位缓存到 localStorage，再次进入直接复用、不重跑模拟 |
@@ -31,7 +33,7 @@
 task     id(TEXT, 客户端 UUID) PK, parent_id?, pos(REAL), title,
          status(todo|doing|done|cancelled|delayed),
          tier?(1..4，仅顶层有意义), flag?(important|star), note?,
-         source?, source_ref? UNIQUE,
+         source?, source_ref? UNIQUE, due_date?(YYYY-MM-DD),
          created_at, updated_at, completed_at?, deleted_at?
 session  id_hash PK, created_at, expires_at, user_agent
 ```
@@ -39,6 +41,7 @@ session  id_hash PK, created_at, expires_at, user_agent
 - `pos` 为浮点数，同级插入取前后两项的中间值；间隔过小时对该层整体重排。
 - 删除一律软删除（写 `deleted_at`），否则其他设备无法同步到删除动作。
 - `completed_at` 是核心：每个任务（含子项）完成时单独记录，用于时间线、热力图和回看。
+- `due_date` 是可选的日历日期，只表示最晚完成日；不代表计划开始日，也不自动改变任务状态。字段随现有离线队列和多设备同步。
 - 符号对照：`[ ]`=todo，`[/]`=doing，`[x]`=done，`[-]`=cancelled，`[>]`=delayed；`[!]`=flag important，`[*]`=flag star。
 
 ## 口径与规则（沿用 TODO LIST.md 的 lint 规则）
@@ -59,7 +62,8 @@ session  id_hash PK, created_at, expires_at, user_agent
 
 ## 页面
 
-1. **清单**：顶部速记栏（回车创建；Tab 缩进为子任务，Shift+Tab 反缩进）、按 Tier 分组的任务树（可一键收起子项）、Delayed 折叠区。
+1. **清单**：顶部速记栏（回车创建；Tab 缩进为子任务，Shift+Tab 反缩进）、按 Tier 分组的任务树（可一键收起子项）、Delayed 折叠区。任务详情可设或清除截止日，切到月历后选中日期可直接新增该日到期任务。
+   - **月历**按月显示有截止日的未完成任务数量。选中某日后查看该日任务并可完成或打开详情。拖动任务到另一日期只改变它自己的截止日。计划日、AI 计划和日迹不混入月历。
 2. **罐子**（Dashboard）：物理糖果罐（颜色=Tier，大小=子项数，可点糖果进详情）、今日/本周完成数、连续天数、带月份与星期刻度并按宽度自适应的热力图、可切换是否显示子项的完成时间线。
 3. **已完成**：独立的完成记录页，按完成日期倒序分组，带 Tier 筛选、搜索、子项数与完成时刻。
 4. **详情**：应用内点任务打开弹层（手机底部抽屉、电脑居中对话框，返回键先关弹层）；父级链条、子任务、创建与完成时间，可直接改标题、状态、Tier、标记。直接访问 `/task/{id}` 仍是独立页面。

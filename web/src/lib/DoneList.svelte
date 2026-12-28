@@ -5,7 +5,6 @@
 	let q = $state('');
 	let showSearch = $state(false);
 	let status = $state<'done'|'cancelled'>('done');
-	const dayOf = (iso: string) => new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
 	const archived = $derived(store.live.filter((t) => t.parent_id == null && t.status === status && (status === 'done' ? t.completed_at : true)));
 	const tops = $derived(archived.filter(t=>status==='done'?!!t.completed_at:true));
 	const archivedAt = (t:typeof tops[number]) => t.completed_at ?? t.updated_at;
@@ -13,14 +12,14 @@
 	const groups = $derived.by(() => {
 		const m = new Map<string, typeof filtered>();
 		for (const t of [...filtered].sort((a, b) => (archivedAt(b) > archivedAt(a) ? 1 : -1))) {
-			const d = dayOf(archivedAt(t)); m.set(d, [...(m.get(d) ?? []), t]);
+			const d = store.dayOf(archivedAt(t)); m.set(d, [...(m.get(d) ?? []), t]);
 		}
 		return [...m.entries()];
 	});
 	const subs = (id: string) => store.children(id).length;
 	const weekday = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('zh-CN', { weekday: 'short' });
-	const time = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' });
-	const today = $derived(new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }));
+	const time = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: store.timeZone });
+	const today = $derived(store.today);
 </script>
 
 <div class="stack">

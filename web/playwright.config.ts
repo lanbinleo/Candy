@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
 // 端到端测试：起一个独立端口的服务 + 临时数据库，不碰本机日常数据
-const PORT = 3100;
+const PORT = Number(process.env.CANDY_E2E_PORT ?? 3100);
 const DB = '/tmp/candy-e2e-' + randomUUID() + '.db';
 
 export default defineConfig({

@@ -9,6 +9,7 @@
 	import { store } from '#lib/store.svelte.ts';
 	import { outbox } from '#lib/time/outbox.svelte.ts';
 	import Toast from '#lib/Toast.svelte';
+	import DueReminder from '#lib/DueReminder.svelte';
 	import Sheet from '#lib/Sheet.svelte';
 	import TaskDetail from '#lib/TaskDetail.svelte';
 	import { openTask, closeTask } from '#lib/task-sheet.ts';
@@ -105,6 +106,7 @@
 			{#if showStatus}
 				<div class="sync top" class:off={!store.online}><i></i><span>{status}</span></div>
 			{/if}
+			{#if page.url.pathname !== '/'}<DueReminder />{/if}
 			{@render children()}
 		</main>
 	</div>

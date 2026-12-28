@@ -115,6 +115,75 @@ test('新建任务后立刻出现在清单', async ({ page }) => {
 	expect(await titles(page)).toContain(t);
 });
 
+test('月历选日可创建截止任务，详情可清除日期并在清单显示到期提示', async ({ page }) => {
+	const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+	const next = new Date(today + 'T12:00:00Z'); next.setUTCDate(next.getUTCDate() + 1);
+	const due = next.toISOString().slice(0, 10);
+	const title = uniq('月历截止任务');
+	await page.getByRole('button', { name: '月历', exact: true }).click();
+	await page.locator(`[data-calendar-day="${due}"]`).click();
+	await page.getByTestId('quick-add').fill(title);
+	await page.getByTestId('quick-add').press('Enter');
+	await expect.poll(async () => (await findTask(page, title))?.due_date).toBe(due);
+	const calendarRow = page.locator('[data-due-task]').filter({ hasText: title });
+	await expect(calendarRow).toBeVisible();
+	await calendarRow.getByRole('button', { name: title, exact: true }).click();
+	const detail = page.getByRole('dialog', { name: '任务详情' });
+	await expect(detail.getByLabel('截止日期')).toHaveValue(due);
+	await detail.getByRole('button', { name: '清除' }).click();
+	await expect.poll(async () => (await findTask(page, title))?.due_date).toBeNull();
+	await expect(page.locator('[data-due-task]').filter({ hasText: title })).toHaveCount(0);
+	const pastDay = new Date(today + 'T12:00:00Z'); pastDay.setUTCDate(pastDay.getUTCDate() - 1);
+	await detail.getByLabel('截止日期').fill(pastDay.toISOString().slice(0, 10));
+	await expect.poll(async () => (await findTask(page, title))?.due_date).toBe(pastDay.toISOString().slice(0, 10));
+	await detail.getByRole('button', { name: '关闭' }).click();
+	await page.getByRole('button', { name: '清单', exact: true }).click();
+	await expect(page.locator('.due-reminder')).toContainText('已过期');
+	await expect(page.locator('.due.overdue').first()).toHaveAttribute('title', '已过期');
+	await page.getByRole('link', { name: '日迹', exact: true }).click();
+	await expect(page.locator('.reminder')).toContainText('已过期');
+	await page.locator('.reminder').getByRole('button', { name: '查看待办' }).click();
+	await expect(page).toHaveURL('/');
+	await expect(page.getByRole('button', { name: '月历', exact: true })).toBeVisible();
+});
+
+test('月历拖动只改被拖任务的截止日', async ({ page }) => {
+	const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+	const date = (offset: number) => { const d = new Date(today + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + offset); return d.toISOString().slice(0, 10); };
+	const firstDate = date(1), targetDate = date(3);
+	const first = uniq('拖动截止任务'), other = uniq('保留原日期任务');
+	await page.getByRole('button', { name: '月历', exact: true }).click();
+	await page.locator(`[data-calendar-day="${firstDate}"]`).click();
+	await page.getByTestId('quick-add').fill(first);
+	await page.getByTestId('quick-add').press('Enter');
+	await expect.poll(async () => (await findTask(page, first))?.due_date).toBe(firstDate);
+	await page.locator(`[data-calendar-day="${targetDate}"]`).click();
+	await page.getByTestId('quick-add').fill(other);
+	await page.getByTestId('quick-add').press('Enter');
+	await expect.poll(async () => (await findTask(page, other))?.due_date).toBe(targetDate);
+	await page.locator(`[data-calendar-day="${firstDate}"]`).click();
+	const row = page.locator('[data-due-task]').filter({ hasText: first });
+	const handle = row.getByRole('button', { name: '拖动以更改截止日期' });
+	const start = (await handle.boundingBox())!, target = (await page.locator(`[data-calendar-day="${targetDate}"]`).boundingBox())!;
+	const mobile = (page.viewportSize()?.width ?? 1280) < 900;
+	const cdp = mobile ? await page.context().newCDPSession(page) : null;
+	if(cdp) {
+		await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:start.x+start.width/2,y:start.y+start.height/2}]});
+		await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:target.x+target.width/2,y:target.y+target.height/2}]});
+	} else {
+		await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 });
+	}
+	await expect(page.locator(`[data-calendar-day="${targetDate}"]`)).toHaveAttribute('data-drop', '');
+	if(cdp) { await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await cdp.detach(); }
+	else await page.mouse.up();
+	await expect.poll(async () => (await findTask(page, first))?.due_date).toBe(targetDate);
+	expect((await findTask(page, other))?.due_date).toBe(targetDate);
+	await expect(page.locator(`[data-calendar-day="${targetDate}"]`)).toHaveAttribute('aria-pressed', 'true');
+	await expect(page.locator('[data-due-task]').filter({ hasText: first })).toBeVisible();
+});
+
 test('T2 开头会被识别成 Tier，并从标题里剥掉', async ({ page }) => {
 	const t = uniq('复习化学');
 	await quickAdd(page, `T2 ${t}`, t);

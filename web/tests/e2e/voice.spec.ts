@@ -73,6 +73,8 @@ test('手机长按上滑取消，松手提交，重试只建一次，歧义需�
 		if (recordings.length === 1) return null;
 		return { task: { ...task, question: '周二还是周三？' }, transcript: '周二还是周三汇报？' };
 	});
+	await page.getByRole('button', { name: '月历', exact: true }).click();
+	const selected = await page.locator('[data-calendar-day][aria-pressed="true"]').getAttribute('data-calendar-day');
 	const cdp = await context.newCDPSession(page);
 	const box = (await mic.boundingBox())!;
 	const x = box.x + 22, y = box.y + 22;
@@ -95,11 +97,13 @@ test('手机长按上滑取消，松手提交，重试只建一次，歧义需�
 	expect(recordings[0].equals(recordings[1])).toBe(true);
 	expect(await saved(page)).toHaveLength(0);
 	await sheet.getByLabel('待办', { exact: true }).fill('准备周三的项目汇报');
+	await expect(sheet.getByLabel('截止日期')).toHaveValue(selected!);
+	await sheet.getByLabel('截止日期').fill('');
 	await sheet.getByText('T2').click();
 	await sheet.getByLabel('子任务 2').fill('');
 	await sheet.getByText('确认创建').click();
 	await expect.poll(() => saved(page)).toHaveLength(2);
-	expect((await saved(page))[0]).toMatchObject({ title: '准备周三的项目汇报', tier: 2 });
+	expect((await saved(page))[0]).toMatchObject({ title: '准备周三的项目汇报', tier: 2, due_date: null });
 	await page.getByTestId('toast-undo').click();
 	await expect.poll(() => saved(page)).toHaveLength(0);
 });

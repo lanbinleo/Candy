@@ -9,14 +9,14 @@
 	import DoneList from '#lib/DoneList.svelte';
 
 	// 直接由本地任务表计算：秒开、离线可用、勾完立刻更新（不依赖网络）
-	const s = $derived(statsFrom(Object.values(store.tasks)));
+	const s = $derived(statsFrom(Object.values(store.tasks), store.today, store.dayOf));
 
 	const COLORS: Record<string, string> = { '1': '#ffb3d9', '2': '#ffcfa0', '3': '#b6e8ae', '4': '#b3d9ff', other: '#d6c2f7' };
 
 	let showSubs = $state(false);
 	const timeline = $derived(s.timeline.filter((t) => showSubs || !t.parent_id));
 
-	const fmt = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+	const fmt = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: store.timeZone });
 	const tab = $derived(page.url.searchParams.get('tab') === 'done' ? 'done' : 'overview');
 </script>
 

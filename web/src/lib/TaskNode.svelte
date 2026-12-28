@@ -7,18 +7,22 @@
 	import { store } from './store.svelte.ts';
 	import { toast } from './toast.svelte.ts';
 	import { kidsHidden, setKidsHidden, ui } from './ui.svelte.ts';
+	import { dayOf } from './stats.ts';
 
-	let { id, depth = 0, sortable = false, completed }: {
+	let { id, depth = 0, sortable = false, completed, today = dayOf(new Date().toISOString()) }: {
 		id: string;
 		depth?: number;
 		sortable?: boolean;
 		completed?: ReadonlySet<string>;
+		today?: string;
 	} = $props();
 
 	const t = $derived(store.tasks[id]);
 	const kids = $derived(store.children(id).filter((k) => !completed || completed.has(k.id)));
 	const isTop = $derived(t?.parent_id == null);
 	const done = $derived(t?.status === 'done');
+	const dueState = $derived(!t?.due_date ? '' : (t.status === 'done' || t.status === 'cancelled') ? 'completed' : t.due_date < today ? 'overdue' : t.due_date === today ? 'today' : 'future');
+	const dueLabel = $derived(t?.due_date ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', month: 'numeric', day: 'numeric' }).format(new Date(t.due_date+'T12:00:00Z')) : '');
 	const allKidsDone = $derived(kids.length > 0 && kids.every((k) => k.status === 'done' || k.status === 'cancelled'));
 	let completedHidden = $state(true);
 	const hidden = $derived(kids.length > 0 && (completed ? completedHidden : kidsHidden(id)));
@@ -96,6 +100,7 @@
 			{/if}
 		</div>
 		{#if isTop && t.tier}<span class="tier">T{t.tier}</span>{/if}
+		{#if t.due_date}<span class="due" class:overdue={dueState === 'overdue'} class:due-today={dueState === 'today'} title={dueState === 'overdue' ? '已过期' : '截止日期'}>{dueLabel}</span>{/if}
 		{#if hidden}<span class="count" title="{kids.length} 个子项已收起">{kids.length}</span>{/if}
 		{#if !completed}
 			<button class="icon-btn add" data-testid="add-sub" onclick={() => addChild(false)} aria-label="添加子任务">
@@ -121,7 +126,7 @@
 	{#if !hidden && kids.length}
 		<div>
 			{#each kids as k (k.id)}
-				<TaskNode id={k.id} depth={depth + 1} sortable={kids.length > 1} {completed} />
+				<TaskNode id={k.id} depth={depth + 1} sortable={kids.length > 1} {completed} {today} />
 			{/each}
 		</div>
 	{/if}
@@ -175,6 +180,9 @@
 	.completed-title { padding: 6px 2px; overflow-wrap: anywhere; }
 	.done input { color: var(--muted); text-decoration: line-through; }
 	.tier { font-size: 10px; font-weight: 600; line-height: 1; padding: 4px 7px; border-radius: 999px; flex: none; background: var(--tier-accent); color: var(--tier-ink); }
+	.due { flex: none; border-radius: 999px; padding: 3px 7px; font-size: 11px; line-height: 1.2; color: var(--muted); background: var(--soft); font-variant-numeric: tabular-nums; }
+	.due.due-today { color: var(--pink-ink); background: var(--pink-soft); }
+	.due.overdue { color: var(--danger); background: var(--red-soft); }
 	.flag { color: var(--pink-ink); font-weight: 700; font-size: 14px; flex: none; }
 	.add, .open { background: transparent; opacity: 0; width: 32px; height: 32px; }
 	.grip { display: grid; place-items: center; flex: none; width: 28px; height: 44px; padding: 0; color: var(--muted); cursor: grab; touch-action: none; user-select: none; opacity: .45; }
