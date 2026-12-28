@@ -1,9 +1,11 @@
 // 本地优先的任务仓库：缓存 + 离线队列 + 同步（见 docs/01-prd.md「同步协议」）
 import { api, ApiError, type Change, type Fields, type Task, type VoiceTask } from './api.ts';
+import { dayFormatter } from './stats.ts';
 
 const K_TASKS = 'candy-tasks';
 const K_QUEUE = 'candy-queue';
 const K_REV = 'candy-rev';
+const K_ZONE = 'candy-time-zone';
 
 function load<T>(key: string, d: T): T {
 	try {
@@ -34,6 +36,9 @@ class Store {
 	syncing = $state(false);
 	error = $state('');
 	ready = $state(false);
+	timeZone = $state('Asia/Shanghai');
+	dayOf = $derived(dayFormatter(this.timeZone));
+	today = $state(this.dayOf(new Date().toISOString()));
 
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private again = false;
@@ -48,13 +53,32 @@ class Store {
 		this.inited = true;
 		this.tasks = load<Record<string, Task>>(K_TASKS, {});
 		this.queue = load<Change[]>(K_QUEUE, []);
+		// 旧语音草稿清空日期时可能保存空串，服务端要求显式传 null。
+		for (const change of this.queue) {
+			if (change.fields.due_date === '') change.fields.due_date = null;
+		}
 		this.rev = load<number>(K_REV, 0);
 		this.ready = true;
 		this.online = navigator.onLine;
 
 		// 监听器存下来，卸载时能真正撤掉（否则切页面会越积越多）
-		const kick = () => void this.sync();
-		const onOnline = () => kick();
+		const updateDay = () => { this.today = this.dayOf(new Date().toISOString()); };
+		const setZone = (zone: string) => {
+			if (!zone || zone === this.timeZone) return;
+			try {
+				const today = dayFormatter(zone)(new Date().toISOString());
+				this.timeZone = zone;
+				this.today = today;
+				save(K_ZONE, zone);
+			} catch { /* 浏览器无法识别的时区沿用上次配置 */ }
+		};
+		setZone(load(K_ZONE, ''));
+		updateDay();
+		const kick = () => { updateDay(); void this.sync(); };
+		const onOnline = () => {
+			void api.runtimeConfig().then(config => setZone(config.time_zone)).catch(() => {});
+			kick();
+		};
 		const onChange = (event: StorageEvent) => {
 			if (event.key === 'candy-assistant-change') kick();
 		};
@@ -67,7 +91,7 @@ class Store {
 		window.addEventListener('offline', onOffline);
 		document.addEventListener('visibilitychange', onVisible);
 		this.timer = setInterval(kick, 30_000);
-		kick();
+		onOnline();
 
 		return () => {
 			clearInterval(this.timer);
@@ -115,6 +139,9 @@ class Store {
 
 	// —— 视图查询 ——
 	live = $derived(Object.values(this.tasks).filter((t) => !t.deleted_at));
+	dueTasks = $derived(this.live.filter(t => t.due_date && t.status !== 'done' && t.status !== 'cancelled'));
+	dueToday = $derived(this.dueTasks.filter(t => t.due_date === this.today).length);
+	overdue = $derived(this.dueTasks.filter(t => t.due_date! < this.today).length);
 
 	children(parentId: string | null): Task[] {
 		return this.live.filter((t) => t.parent_id === parentId).sort((a, b) => a.pos - b.pos || a.id.localeCompare(b.id));
@@ -143,7 +170,7 @@ class Store {
 
 	// —— 写操作 ——
 	/** 新建任务；顶层会识别标题里的 T1~T4 前缀。返回新任务 id */
-	add(title: string, parentId: string | null = null, opts: { after?: string | null } = {}): string | null {
+	add(title: string, parentId: string | null = null, opts: { after?: string | null; due_date?: string | null } = {}): string | null {
 		let t = title.trim();
 		if (!t) return null;
 		let tier: number | null = null;
@@ -158,15 +185,15 @@ class Store {
 		const anchor = sibs.findIndex((s) => s.id === opts.after);
 		const index = opts.after === null ? 0 : anchor < 0 ? sibs.length : anchor + 1;
 		const pos = this.positionAt(sibs, index);
-		const id = this.insert(t, parentId, pos, tier, 'manual');
+		const id = this.insert(t, parentId, pos, tier, 'manual', opts.due_date ?? null);
 		this.flush();
 		return id;
 	}
 
 	/** 校验过的 create_task 工具调用，父子项一起入队、持久化和推送。 */
-	addVoiceTask({ title, tier, subtasks }: VoiceTask): string {
+	addVoiceTask({ title, tier, due_date, subtasks }: VoiceTask): string {
 		const roots = this.children(null);
-		const id = this.insert(title, null, this.positionAt(roots, roots.length), tier, 'voice');
+		const id = this.insert(title, null, this.positionAt(roots, roots.length), tier, 'voice', due_date ?? null);
 		for (const [index, child] of subtasks.entries()) {
 			this.insert(child, id, index + 1, null, 'voice');
 		}
@@ -174,10 +201,10 @@ class Store {
 		return id;
 	}
 
-	private insert(title: string, parentId: string | null, pos: number, tier: number | null, source: string) {
+	private insert(title: string, parentId: string | null, pos: number, tier: number | null, source: string, due_date: string | null = null) {
 		const id = uuid();
 		const ts = nowISO();
-		const fields = { parent_id: parentId, pos, title, status: 'todo' as const, tier, flag: null, created_at: ts, source };
+		const fields = { parent_id: parentId, pos, title, status: 'todo' as const, tier, flag: null, created_at: ts, source, due_date };
 		this.tasks[id] = { id, ...fields, note: null, source_ref: null, updated_at: ts, completed_at: null, deleted_at: null, rev: 0 };
 		this.queue.push({ id, updated_at: ts, fields });
 		return id;

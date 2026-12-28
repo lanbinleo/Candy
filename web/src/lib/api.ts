@@ -19,15 +19,16 @@ export interface Task {
 	created_at: string;
 	updated_at: string;
 	completed_at: string | null;
+	due_date: string | null;
 	deleted_at: string | null;
 	rev: number;
 }
 
 /** 可同步的字段（和服务端 fieldsSchema 对应） */
-export type Fields = Partial<Pick<Task, 'parent_id' | 'pos' | 'title' | 'status' | 'tier' | 'flag' | 'note' | 'source' | 'source_ref' | 'created_at' | 'completed_at' | 'deleted_at'>>;
+export type Fields = Partial<Pick<Task, 'parent_id' | 'pos' | 'title' | 'status' | 'tier' | 'flag' | 'note' | 'source' | 'source_ref' | 'created_at' | 'completed_at' | 'due_date' | 'deleted_at'>>;
 export interface Change { id: string; updated_at: string; fields: Fields }
 export interface SyncResult { rev: number; tasks: Task[] }
-export interface VoiceTask { title: string; tier: number; subtasks: string[]; question: string }
+export interface VoiceTask { title: string; tier: number; due_date?: string | null; subtasks: string[]; question: string }
 export interface VoiceResult { task: VoiceTask | null; transcript?: string }
 export interface AssistantMessage { id:string; role:'user'|'assistant'|'system'|'tool'; content:string; kind:string; meta:Record<string, any>; created_at:string }
 export interface AssistantApproval { id:string; created_at:string; actions:{name:string;description:string;args?:{title?:string;content?:string;subtasks?:(string|{title:string;subtasks?:string[]})[];source_at?:string}}[] }
@@ -68,6 +69,7 @@ export async function req<T>(method: string, path: string, body?: unknown, expec
 }
 
 export const api = {
+	runtimeConfig: () => req<{time_zone:string}>('GET','/health'),
 	login: (password: string) => req<void>('POST', '/auth/login', { password }),
 	logout: () => req<void>('POST', '/auth/logout').finally(() => invalidateJournal({ type:'logout' })),
 	me: () => req<void>('GET', '/auth/me'),

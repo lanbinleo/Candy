@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { openDb } from '../src/db.ts';
-import { applyChange, getTask, parseTitle, subtreeIds } from '../src/tasks.ts';
+import { applyChange, changeSchema, getTask, parseTitle, subtreeIds } from '../src/tasks.ts';
 import { computeStats } from '../src/stats.ts';
 
 const T = (s: number) => new Date(Date.UTC(2026, 11, 3, 0, 0, s)).toISOString();
@@ -51,6 +51,15 @@ describe('任务树同步', () => {
 	it('标题里的 Tier 前缀被识别并剥掉', () => {
 		expect(parseTitle('T2 复习化学')).toEqual({ tier: 2, title: '复习化学' });
 		expect(parseTitle('买牛奶')).toEqual({ tier: null, title: '买牛奶' });
+	});
+
+	it('截止日是可选的日历日期，并在字段级同步中独立更新', () => {
+		const db = openDb(':memory:');
+		applyChange(db, { id: 'dated', updated_at: T(1), fields: { title: '报告', due_date: '2026-12-05' } });
+		expect(getTask(db, 'dated')?.due_date).toBe('2026-12-05');
+		applyChange(db, { id: 'dated', updated_at: T(2), fields: { due_date: null } });
+		expect(getTask(db, 'dated')?.due_date).toBeNull();
+		expect(changeSchema.safeParse({ id: 'bad-date', updated_at: T(3), fields: { title: '无效日期', due_date: '2026-02-30' } }).success).toBe(false);
 	});
 });
 

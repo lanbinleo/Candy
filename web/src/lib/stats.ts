@@ -1,11 +1,12 @@
 // 本地统计：直接从前端任务表算糖果罐数据，不走网络（离线可用、勾完立刻更新）
 import type { Stats, Task } from './api.ts';
 
-const TZ = 'Asia/Shanghai';
-const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
-
 /** ISO 时间戳 → 业务时区的 YYYY-MM-DD */
-export const dayOf = (iso: string) => dayFmt.format(new Date(iso));
+export function dayFormatter(timeZone: string) {
+	const fmt = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+	return (iso: string) => fmt.format(new Date(iso));
+}
+export const dayOf = dayFormatter('Asia/Shanghai');
 
 const addDays = (day: string, n: number) => {
 	const d = new Date(day + 'T00:00:00Z');
@@ -16,12 +17,12 @@ const addDays = (day: string, n: number) => {
 /** 周一为一周起点 */
 const weekStart = (day: string) => addDays(day, -(((new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7)));
 
-export function statsFrom(all: Task[], now = new Date()): Stats {
+export function statsFrom(all: Task[], now: Date | string = new Date(), formatDay = dayOf): Stats {
 	const rows = all
 		.filter((t) => !t.deleted_at && t.status === 'done' && t.completed_at)
 		.sort((a, b) => (b.completed_at! > a.completed_at! ? 1 : -1));
 
-	const today = dayOf(now.toISOString());
+	const today = typeof now === 'string' ? now : formatDay(now.toISOString());
 	const ws = weekStart(today);
 	const top = rows.filter((t) => t.parent_id == null);
 	// 导入的历史任务没有真实完成时间（哨兵 1970）：只计累计，不进今日/本周/热力图/连续天数/时间线
@@ -32,7 +33,7 @@ export function statsFrom(all: Task[], now = new Date()): Stats {
 
 	const heat: Record<string, number> = {};
 	for (const t of dated) {
-		const d = dayOf(t.completed_at!);
+		const d = formatDay(t.completed_at!);
 		heat[d] = (heat[d] ?? 0) + 1;
 	}
 
@@ -50,8 +51,8 @@ export function statsFrom(all: Task[], now = new Date()): Stats {
 	return {
 		today,
 		total: top.length,
-		today_done: dated.filter((t) => dayOf(t.completed_at!) === today).length,
-		week_done: dated.filter((t) => dayOf(t.completed_at!) >= ws).length,
+		today_done: heat[today] ?? 0,
+		week_done: dated.filter((t) => formatDay(t.completed_at!) >= ws).length,
 		streak,
 		by_tier,
 		heat,

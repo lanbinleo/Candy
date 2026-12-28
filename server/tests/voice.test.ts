@@ -56,7 +56,7 @@ it('转写完整录音，传递含有改口的原文，校验一次工具调用�
 	vi.stubGlobal('fetch', upstream);
 	const response = await send(wav(MAX_AUDIO_BYTES - 44));
 	expect(response.status).toBe(200);
-	expect(await response.json()).toEqual({ task });
+	expect(await response.json()).toEqual({ task: { ...task, due_date: null } });
 	expect(upstream).toHaveBeenCalledTimes(2);
 	const [[asr, upload], [chat, request]] = upstream.mock.calls;
 	expect(asr).toBe('https://api.deepseek.com/v1/tools/asr');
@@ -65,12 +65,13 @@ it('转写完整录音，传递含有改口的原文，校验一次工具调用�
 	const body = JSON.parse(request.body);
 	expect(body).toMatchObject({ model: 'deepseek-flash', thinking: { type: 'disabled' }, tool_choice: 'required' });
 	expect(body.messages[1]).toEqual({ role: 'user', content: text });
+	expect(body.messages[0].content).toContain('Candy 当前业务日期为');
 	expect(body.tools[0].function.name).toBe('create_task');
 	expect(db.prepare('SELECT count(*) AS n FROM task').get()?.n).toBe(0);
 });
 
 it('有歧义才附上原话，整件取消则跳过', async () => {
-	const draft = { ...task, question: '时间是周二还是周三？' };
+	const draft = { ...task, due_date: null, question: '时间是周二还是周三？' };
 	vi.stubGlobal('fetch', vi.fn()
 		.mockResolvedValueOnce(Response.json({ text })).mockResolvedValueOnce(completion(draft))
 		.mockResolvedValueOnce(Response.json({ text })).mockResolvedValueOnce(completion({}, 'skip_task')));

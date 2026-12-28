@@ -8,7 +8,7 @@
 	import { closeTask, openTask } from './task-sheet.ts';
 	import Sheet from './Sheet.svelte';
 
-	let { mode = 'task', onTranscript = (_text:string) => {} }: { mode?: 'task'|'transcript'; onTranscript?: (text:string)=>void } = $props();
+	let { mode = 'task', defaultDueDate = null, onTranscript = (_text:string) => {} }: { mode?: 'task'|'transcript'; defaultDueDate?:string|null; onTranscript?: (text:string)=>void } = $props();
 	let enabled = $state(false);
 	let phase = $state<'idle' | 'starting' | 'recording' | 'processing' | 'failed'>('idle');
 	let press: { id: number; y: number; start: number } | undefined;
@@ -21,6 +21,7 @@
 	let session: AbortController | undefined;
 	let recorder: ReturnType<typeof record> | undefined;
 	let retryAudio = $state<Blob>();
+	let recordingDate: string | null = null;
 	let failure = $state('');
 	let draft = $state<VoiceTask | null>(null);
 	let transcript = $state('');
@@ -75,6 +76,7 @@
 			return fail('当前浏览器不支持录音，请用手机系统浏览器打开');
 		}
 		retryAudio = undefined;
+		recordingDate = defaultDueDate;
 		phase = 'starting';
 		session = new AbortController();
 		const { signal } = session;
@@ -167,10 +169,11 @@
 			if (mode === 'transcript') { onTranscript('transcript' in result ? result.transcript ?? '' : ''); return; }
 			const taskResult = result as import('./api.ts').VoiceResult;
 			if (!taskResult.task) return toast.show('没有需要创建的待办');
-			if (taskResult.task.question) {
+			const task = { ...taskResult.task, due_date: taskResult.task.due_date ?? recordingDate };
+			if (task.question) {
 				transcript = taskResult.transcript ?? '';
-				draft = taskResult.task;
-			} else create(taskResult.task);
+				draft = task;
+			} else create(task);
 		} catch (error) {
 			if (!signal.aborted) fail(errorText(error), audio);
 		} finally {
@@ -180,7 +183,7 @@
 
 	function create(task: VoiceTask) {
 		const subtasks = task.subtasks.map(s => s.trim()).filter(Boolean);
-		const id = store.addVoiceTask({ ...task, title: task.title.trim(), subtasks });
+		const id = store.addVoiceTask({ ...task, title: task.title.trim(), due_date: task.due_date || null, subtasks });
 		draft = null;
 		transcript = '';
 		const message = subtasks.length ? `已创建 1 项待办和 ${subtasks.length} 个子任务` : '已创建 1 项待办';
@@ -253,6 +256,7 @@
 			<div class="notice ok">{draft.question}</div>
 			{#if transcript}<details><summary>查看原话</summary>{transcript}</details>{/if}
 			<label class="field"><span class="label">待办</span><input bind:value={draft.title} maxlength="500" /></label>
+			<label class="field"><span class="label">截止日期</span><input aria-label="截止日期" type="date" max="9999-12-31" bind:value={draft.due_date} /></label>
 			<div class="seg" role="group" aria-label="优先级">
 				{#each [1, 2, 3, 4] as tier}
 					<button aria-pressed={draft.tier === tier} onclick={() => { if (draft) draft.tier = tier; }}>T{tier}</button>
@@ -263,7 +267,7 @@
 					<input bind:value={draft.subtasks[i]} maxlength="500" placeholder="留空移除此项" />
 				</label>
 			{/each}
-			<button class="btn pink" disabled={!draft.title.trim()} onclick={() => draft && create(draft)}>确认创建</button>
+			<button class="btn pink" disabled={!draft.title.trim() || (draft.due_date?.length ?? 0) > 10} onclick={() => draft && create(draft)}>确认创建</button>
 		</div>
 	</Sheet>
 {/if}

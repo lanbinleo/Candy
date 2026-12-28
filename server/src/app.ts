@@ -18,7 +18,7 @@ import {
 	verifyPassword,
 	COOKIE
 } from './auth.ts';
-import { DEEPSEEK_API_KEY, PUBLIC_DIR } from './config.ts';
+import { DEEPSEEK_API_KEY, PUBLIC_DIR, TZ_APP } from './config.ts';
 import { MAX_AUDIO_BYTES, voiceRoutes } from './voice.ts';
 import { errorResponse } from './lib/errors.ts';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
@@ -91,7 +91,7 @@ export function createApp(db: DatabaseSync) {
 		await next();
 	});
 
-	app.get('/api/health', (c) => c.json({ ok: true, time: new Date().toISOString() }));
+	app.get('/api/health', (c) => c.json({ ok: true, time: new Date().toISOString(), time_zone: TZ_APP }));
 
 	// —— 鉴权
 	app.post('/api/auth/login', async (c) => {

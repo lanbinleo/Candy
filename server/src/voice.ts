@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { ApiError, badRequest } from './lib/errors.ts';
+import { day } from './time/model.ts';
+import { TZ_APP } from './config.ts';
+import { today } from './lib/time.ts';
 
 // 浏览器统一输出 16 kHz、16 位、单声道 PCM WAV，固定 44 字节文件头。
 export const MAX_AUDIO_BYTES = 44 + 120 * 16000 * 2;
@@ -9,6 +12,7 @@ const title = z.string().trim().min(1).max(500);
 const task = z.strictObject({
 	title,
 	tier: z.number().int().min(1).max(4),
+	due_date: day.nullable().default(null).describe('仅在用户明确表达截止日期时填写 YYYY-MM-DD，否则为 null'),
 	subtasks: z.array(title).max(60),
 	question: z.string().trim().max(200).describe('仅当关键歧义仍未解决时，填写一个简短的确认问题。其余情况填空字符串。')
 });
@@ -17,6 +21,7 @@ const instructions = `你负责从一段口述中还原用户最终想记的一�
 - 按语义追踪每次修正的对象。口误、改口、否定、撤回都以最后明确的意思为准，只替换对应部分。区分“别做了”和“别忘了做”。删掉放弃的步骤，保留后来恢复的步骤。去掉语气词和重复，保留人名、日期、时间、数量、条件等细节。
 - create_task 创建一个简洁、可执行的主标题和按用户顺序排列的子任务。仅提取明确说出的步骤，单一事项用空数组。不要复述修改过程、虚构步骤或把优先级写进标题。
 - 优先级以用户明确给的最终级别为准。否则 T1 最紧急或最高，T2 重要或较急，T3 普通或未说明，T4 有空再做。tier 填数字。
+- 只把“截止、最晚、交付”等明确期限写入 due_date；普通计划日和行程时间留在标题里。日期按 Candy 业务时区当前日期解析，不清楚具体哪天时保持 null，并在 question 中确认。
 - 已明确纠正的口误无需确认。关键人物、时间或行动仍有多个互斥解释时，给出可编辑的草稿并在 question 中说明要确认的选项。多件无关事项无法归为同一任务时也需确认。
 - 没有待办、整件取消、只要求操作已有任务时调用 skip_task。
 例如“明天汇报，做PPT，整理上周，不对是上月数据，找小王审核，最急，PPT算了”应创建“准备明天的汇报”，tier 1，子项“整理上月数据”“找小王审核”，question 为空。
@@ -123,7 +128,10 @@ export function voiceRoutes(key: string) {
 
 		const response = await deepseek('/chat/completions', JSON.stringify({
 			model: 'deepseek-flash', thinking: { type: 'disabled' }, temperature: 0.1,
-			messages: [{ role: 'system', content: instructions }, { role: 'user', content: transcript.data.text }],
+			messages: [
+				{ role: 'system', content: instructions+`\nCandy 当前业务日期为 ${today()}，时区为 ${TZ_APP}。` },
+				{ role: 'user', content: transcript.data.text }
+			],
 			tools, tool_choice: 'required'
 		}), key, signal);
 		const draft = parseCall(response);

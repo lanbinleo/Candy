@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS task (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   completed_at TEXT,
+  due_date TEXT,
   deleted_at TEXT,
   fa TEXT NOT NULL DEFAULT '{}',
   rev INTEGER NOT NULL
@@ -94,6 +95,10 @@ export function openDb(path: string): DatabaseSync {
 	const db = new DatabaseSync(path);
 	db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
 	db.exec(SCHEMA);
+	if (!db.prepare("SELECT 1 FROM pragma_table_info('task') WHERE name='due_date'").get()) {
+		db.exec('ALTER TABLE task ADD COLUMN due_date TEXT');
+	}
+	db.exec('CREATE INDEX IF NOT EXISTS idx_task_due_date ON task(due_date)');
 	db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('rev', 0)").run();
 	db.prepare("INSERT OR IGNORE INTO assistant_memory (id,content,version,updated_at) VALUES (1,'',0,?)").run(new Date().toISOString());
 	db.prepare('INSERT OR IGNORE INTO assistant_settings (id) VALUES (1)').run();
