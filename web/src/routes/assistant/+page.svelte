@@ -1,3 +1,8 @@
+<script module lang="ts">
+	// 原提交和重连订阅可能同时收到同一批自动执行结果。
+	let lastMutation = {runId:'', count:0};
+</script>
+
 <script lang="ts">
 	import Thinking from '#lib/Thinking.svelte';
 	import Sheet from '#lib/Sheet.svelte';
@@ -45,21 +50,50 @@
 	const planTime=(minute:number)=>[Math.floor(minute/60),minute%60].map(n=>String(n).padStart(2,'0')).join(':');
 
 	let revision = 0;
-	async function refresh(completed = false) {
+	let mounted = false, streaming = false;
+	let subscription: AbortController | undefined;
+	let retryTimer: ReturnType<typeof setTimeout> | undefined;
+	let connectionError=$state('');
+
+	function reconnectLater() {
+		if (!mounted || !online) return;
+		clearTimeout(retryTimer);
+		retryTimer=setTimeout(()=>void refresh(),2000);
+	}
+
+	function applyState(state:AssistantState) {
+		assistantState=state;
+		if (!memoryOpen) memoryDraft=state.memory.content;
+		loading=false;
+		for(const approval of state.approvals)if(!approvalSelection[approval.id])approvalSelection[approval.id]=approval.actions.map(action=>!!action.description?.trim());
+	}
+
+	async function refresh() {
+		if (!mounted || streaming) return;
+		clearTimeout(retryTimer);
+		retryTimer=undefined;
 		const current = ++revision;
 		try {
 			const state = await api.assistantState();
-			if (current !== revision) return;
-			if (completed) { draftMessages=[]; liveText=''; thought=''; sending=false; activeRunId=''; steeringQueue=[]; }
-			assistantState=state;
-			if (!memoryOpen) memoryDraft=assistantState.memory.content;
-			loading=false;
-			for(const approval of assistantState.approvals)if(!approvalSelection[approval.id])approvalSelection[approval.id]=approval.actions.map(action=>!!action.description?.trim());
+			if (!mounted || current !== revision) return;
+			// 并发刷新中只有最后一份状态生效，由它统一替换临时消息和运行状态。
+			draftMessages=[]; liveText=''; thought=''; activeRunId=''; steeringQueue=[];
+			sending=!!state.active_run_id;
+			connectionError='';
+			applyState(state);
+			if (state.active_run_id) {
+				void run('/runs/'+encodeURIComponent(state.active_run_id));
+			}
 			await tick();
 			if (scroll && (!initialScrollDone || following)) scroll.scrollTop = scroll.scrollHeight;
 			initialScrollDone = true;
 		}
-		catch(e){error=errorText(e);}
+		catch(e){
+			if (!mounted || current !== revision) return;
+			connectionError=errorText(e);
+			if (e instanceof ApiError && e.status===0) reconnectLater();
+			else sending=false;
+		}
 		finally {loading=false;}
 	}
 
@@ -73,6 +107,7 @@
 	}
 
 	function scheduleIdle() {
+		if (!mounted) return;
 		clearTimeout(idleTimer);
 		idleTimer=setTimeout(()=>{
 			if (!sending && !busy) void api.assistantReviewMemory().then(()=>refresh()).catch(()=>{});
@@ -80,6 +115,7 @@
 	}
 
 	function scheduleCompaction(activity:string|undefined) {
+		if (!mounted) return;
 		clearTimeout(compactTimer);
 		if(!activity)return;
 		const wait=Math.max(1000,30*60_000-(Date.now()-Date.parse(activity)));
@@ -90,6 +126,7 @@
 	}
 
 	onMount(()=>{
+		mounted=true;
 		// 消息增长或输入区变高时保持贴底。用户上滑阅读后，流式更新不抢滚动位置。
 		const observer = new ResizeObserver(() => {
 			if (following) scroll.scrollTop = scroll.scrollHeight;
@@ -97,9 +134,13 @@
 		observer.observe(scroll);
 		observer.observe(thread);
 		online=navigator.onLine;
-		const onlineChange=()=>online=navigator.onLine;
+		const onlineChange=()=>{
+			online=navigator.onLine;
+			if (online && !streaming) void refresh();
+		};
 		window.addEventListener('online',onlineChange);window.addEventListener('offline',onlineChange);
 		void refresh().then(async()=>{
+			if (!mounted || streaming) return;
 			if(assistantState?.settings?.proactive_daily||assistantState?.settings?.proactive_review||assistantState?.settings?.proactive_weekly){
 				try{const result=await api.assistantProactive();if(result.generated)await refresh();}catch{}
 			}
@@ -111,7 +152,13 @@
 			try { await api.assistantReviewMemory(); if (!sending && !busy) await refresh(); } catch {}
 		});
 		scheduleIdle();
-		return ()=>{observer.disconnect();clearTimeout(idleTimer);clearTimeout(compactTimer);window.removeEventListener('online',onlineChange);window.removeEventListener('offline',onlineChange);};
+		return ()=>{
+			mounted=false;
+			subscription?.abort();
+			observer.disconnect();
+			clearTimeout(idleTimer);clearTimeout(compactTimer);clearTimeout(retryTimer);
+			window.removeEventListener('online',onlineChange);window.removeEventListener('offline',onlineChange);
+		};
 	});
 
 	async function command(name:string) {
@@ -127,7 +174,7 @@
 				await api.assistantNew(pending);
 				clearTimeout(compactTimer);
 				approvalSelection={}; following=true;
-				await refresh(true);
+				await refresh();
 			} catch(e) { error=errorText(e); }
 			finally { busy=false; }
 		} else if (name==='/compact') await compact();
@@ -184,11 +231,17 @@
 		} finally { busy=false; }
 	}
 
-	async function run(path:string, body:{message?:string;decision?:string;indices?:number[]}, approval?:AssistantApproval) {
+	async function run(path:string, body?:{message?:string;decision?:string;indices?:number[]}, approval?:AssistantApproval) {
+		++revision;
+		streaming=true;
+		clearTimeout(retryTimer);
+		retryTimer=undefined;
+		// 切页后原提交仍可同步待办、日迹。只读的重连订阅随页面释放。
+		subscription=body ? undefined : new AbortController();
 		thought=''; issue='';
 		let synced = false;
 		async function committed() {
-			if (!approval || synced) return;
+			if (!approval || !body || synced) return;
 			synced=true;
 			if (assistantState) assistantState.approvals = assistantState.approvals.filter(a=>a.id!==approval.id);
 			if (body.decision!=='approve') return;
@@ -217,12 +270,14 @@
 		}
 		try {
 			const response=await fetch('/api/assistant'+path,{
-				method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json',Accept:'text/event-stream'},
-				body:JSON.stringify(body)
+				method:body ? 'POST' : 'GET', credentials:'same-origin', headers:{'Content-Type':'application/json',Accept:'text/event-stream'},
+				body:JSON.stringify(body), signal:subscription?.signal
 			});
+			// 读取状态和订阅之间可能刚好完成，直接在 finally 里获取最终结果。
+			if (response.status===204) return;
 			if (!response.ok) {
 				const json = await response.json().catch(()=>null);
-				if (body.message) input = input ? body.message+'\n'+input : body.message;
+				if (body?.message) input = input ? body.message+'\n'+input : body.message;
 				throw new Error(json?.error?.message ?? '智能体请求失败');
 			}
 			if (approval && response.headers.get('content-type')?.includes('application/json')) {
@@ -236,11 +291,28 @@
 				const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});
 				let end:number;while((end=buffer.indexOf('\n\n'))>=0){
 					const packet=buffer.slice(0,end);buffer=buffer.slice(end+2);
-					const event=packet.match(/^event:\s*(.+)$/m)?.[1]?.trim();const data=packet.match(/^data:\s*(.+)$/m)?.[1];if(!data)continue;
+					const event=packet.match(/(?:^|\n)event:[ \t]*([^\r\n]+)/)?.[1]?.trim();
+					const data=packet.match(/(?:^|\n)data:[ \t]*([^\r\n]+)/)?.[1];
+					if (!data) continue;
 					let payload:any;try{payload=JSON.parse(data)}catch{continue;}
+					if(event==='snapshot') {
+						applyState(payload.state);
+						activeRunId=payload.accepting ? payload.state.active_run_id : '';
+						liveText=payload.text;
+						thought=payload.thought;
+						toolCount=payload.count;
+						toolNames=payload.names;
+						issue=payload.issue;
+						steeringQueue=payload.pending.map((item:AssistantMessage)=>({id:item.id,text:item.content}));
+						connectionError='';
+					}
 					if(event==='run') activeRunId=payload.id;
 					if(event==='committed') await committed();
-					if(event==='mutated') await syncChanges(payload.names ?? []);
+					if(event==='mutated') {
+						if (payload.runId && payload.runId===lastMutation.runId && payload.count===lastMutation.count) continue;
+						lastMutation={runId:payload.runId,count:payload.count};
+						await syncChanges(payload.names ?? []);
+					}
 					if(event==='tool_error' || event==='rolled_back') {
 						issue=payload.message;
 						if(event==='rolled_back') {
@@ -273,15 +345,19 @@
 				}
 			}
 		} catch(e) {
-			error=errorText(e);
-			if (approval && !synced && body.decision==='approve') {
-				// 断线可能发生在事务提交和收到事件之间，重新读取，绝不自动重复提交。
-				await refresh();
-				if (assistantState && !assistantState.approvals.some(a=>a.id===approval.id)) await committed();
+			if (!mounted && !body) return;
+			if (!body || (e instanceof TypeError && activeRunId)) connectionError=errorText(e);
+			else error=errorText(e);
+			if (approval && !synced && body?.decision==='approve') {
+				// 断线可能发生在事务提交和收到事件之间，只核对状态，绝不重复提交。
+				const state=await api.assistantState().catch(()=>null);
+				if (state && !state.approvals.some(a=>a.id===approval.id)) await committed();
 			}
+			if (!body) reconnectLater();
 		} finally {
-			await refresh(true);
-			sending=false;activeRunId='';steeringQueue=[];
+			streaming=false;
+			activeRunId='';
+			if (mounted && !retryTimer) await refresh();
 			scheduleIdle();
 			scheduleCompaction(new Date().toISOString());
 		}
@@ -474,7 +550,7 @@
 					{#each steeringQueue as item}<span>{item.text}</span>{/each}
 				</div>
 			{/if}
-			{#if error && !settingsOpen}<div class="notice warn" role="alert">{error}</div>{/if}
+			{#if (error || connectionError) && !settingsOpen}<div class="notice warn" role="alert">{error || connectionError}</div>{/if}
 			{#if assistantState && !assistantState.enabled}
 				<div class="notice warn">AI 对话未启用。请在服务器 .env 中配置 DEEPSEEK_API_KEY 并重启 Candy。</div>
 			{/if}

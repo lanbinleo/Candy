@@ -194,6 +194,62 @@ test('真实审批显示子任务，刷新后定位到底部，提交即同步�
 	} finally { server.kill(); }
 });
 
+test('切到清单再返回、刷新后都能接着看同一条回复并追加指令',async({page},info)=>{
+	const server=spawn(process.execPath,['../web/tests/assistant-server.mjs'],{
+		cwd:'../server',env:{...process.env,CANDY_PASSWORD_HASH:info.config.webServer!.env!.CANDY_PASSWORD_HASH}
+	});
+	try {
+		const [line]=await once(server.stdout,'data');
+		const url=String(line).match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+		await page.goto(url+'/login');
+		await page.getByTestId('password').fill('e2e-pass');
+		await page.getByTestId('login-submit').click();
+		await page.getByTestId('quick-add').waitFor();
+		const ai=page.getByRole('link',{name:'AI',exact:true});
+		await ai.click();
+		const input=page.getByLabel('给 AI 助理发消息');
+		await input.fill('切页测试\u2028含分隔符');
+		await input.press('Enter');
+		const partial=page.getByText('回复前半段',{exact:true});
+		await expect(partial).toBeVisible();
+		await page.getByRole('link',{name:'清单',exact:true}).click();
+		await page.getByTestId('quick-add').waitFor();
+		await ai.click();
+		await expect(partial).toBeVisible();
+		await input.fill('确认一下');
+		const accepted=page.waitForResponse(url+'/api/assistant/steer');
+		await page.getByRole('button',{name:'发送指令接管'}).click();
+		expect((await accepted).status()).toBe(202);
+		const queue=page.locator('.steering-queued');
+		await expect(queue).toContainText('确认一下');
+		await page.reload();
+		await expect(partial).toBeVisible();
+		await expect(queue).toContainText('确认一下');
+		// 延迟流结束后的首次刷新，用保存记忆触发并发刷新。
+		const stateUrl=url+'/api/assistant/state';
+		let release!:()=>void;
+		const hold=new Promise<void>(resolve=>{release=resolve;});
+		await page.route(stateUrl,async route=>{await hold;await route.continue();},{times:1});
+		const finishing=page.waitForRequest(stateUrl);
+		server.stdin.write('finish\n');
+		await finishing;
+		await page.getByRole('button',{name:'AI 设置'}).click();
+		const settings=page.getByRole('dialog');
+		await settings.getByRole('button',{name:'编辑长期记忆'}).click();
+		await settings.locator('textarea').fill('测试并发刷新');
+		await settings.getByRole('button',{name:'保存记忆'}).click();
+		await expect(settings.locator('textarea')).toHaveCount(0);
+		release();
+		await settings.getByRole('button',{name:'关闭'}).click();
+		await expect(page.getByText('回复前半段和后半段。',{exact:true})).toBeVisible();
+		await expect(page.getByText('已确认保存结果。',{exact:true})).toBeVisible();
+		await expect(page.getByRole('button',{name:'发送',exact:true})).toBeVisible();
+		await expect(page.getByText(/切页测试.*含分隔符/s)).toHaveCount(1);
+		await expect(page.getByText('确认一下',{exact:true})).toHaveCount(1);
+		await expect(page.getByText(/回复中断/)).toHaveCount(0);
+	} finally { server.kill(); }
+});
+
 test('AI 运行中允许提交追加指令，完成当前步骤后切换工作方向',async({page},info)=>{
 	const server=spawn(process.execPath,['../web/tests/assistant-server.mjs'],{
 		cwd:'../server',env:{...process.env,CANDY_PASSWORD_HASH:info.config.webServer!.env!.CANDY_PASSWORD_HASH}

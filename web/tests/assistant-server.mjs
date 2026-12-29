@@ -16,6 +16,19 @@ globalThis.fetch = async (url, init) => {
 	if (messages.at(-1).content === '先别查了') {
 		return new Response('data: '+JSON.stringify({choices:[{delta:{content:'已按新指令停止旧方向工作。'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
 	}
+	if (messages.at(-1).content==='切页测试\u2028含分隔符') {
+		return new Response(new ReadableStream({
+			start(stream) {
+				const send=content=>stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n'));
+				send('回复前半段');
+				// 测试控制完成时间，保证切页、刷新和追加指令发生在同一步内。
+				process.stdin.once('data',()=>{
+					send('和后半段。');
+					stream.close();
+				});
+			}
+		}));
+	}
 	if (messages.at(-1).content==='检查进度') {
 		return new Response(new ReadableStream({
 			async start(stream) {

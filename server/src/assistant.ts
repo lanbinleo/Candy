@@ -6,7 +6,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isIP } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
-import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import { computeStats } from './stats.ts';
 import { tx } from './db.ts';
@@ -74,6 +73,44 @@ class AssistantRun {
 	readonly controller = new AbortController();
 	accepting = true;
 	discarded = false;
+	preview = () => ({text:'', thought:'', count:0, names:[] as string[], issue:''});
+	private readonly readers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+	private readonly encoder = new TextEncoder();
+
+	private packet(event:string, data:unknown) {
+		return this.encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+	}
+
+	// 浏览器只是订阅者。断开或积压时只移除该订阅，不阻塞模型或其他页面。
+	subscribe(snapshot?:unknown) {
+		let reader: ReadableStreamDefaultController<Uint8Array>;
+		const body = new ReadableStream<Uint8Array>({
+			start: controller => {
+				reader = controller;
+				if (snapshot) reader.enqueue(this.packet('snapshot',snapshot));
+				this.readers.add(reader);
+			},
+			cancel: () => { this.readers.delete(reader); }
+		}, new ByteLengthQueuingStrategy({highWaterMark:1024*1024}));
+		return new Response(body, {headers:{'Content-Type':'text/event-stream', 'X-Accel-Buffering':'no'}});
+	}
+
+	emit: Emit = async (event,data) => {
+		if (!this.readers.size) return;
+		const bytes = this.packet(event,data);
+		for (const reader of this.readers) {
+			if ((reader.desiredSize ?? 0) > 0) reader.enqueue(bytes);
+			else {
+				this.readers.delete(reader);
+				reader.close();
+			}
+		}
+	};
+
+	close() {
+		for (const reader of this.readers) reader.close();
+		this.readers.clear();
+	}
 }
 
 const clock = new Intl.DateTimeFormat('zh-CN', {
@@ -485,20 +522,33 @@ export function assistantRoutes(db: DatabaseSync) {
 	function ensureIdle() {
 		if (activeRun) throw conflict('ASSISTANT_BUSY','AI 正在处理另一条请求，请稍后再试。');
 	}
-	async function withRun(work: (run: AssistantRun) => Promise<void>) {
-		const run = new AssistantRun();
+	async function withRun(run: AssistantRun, work: (run: AssistantRun) => Promise<void>) {
 		activeRun = run;
 		try {
 			await work(run);
 		} finally {
 			if (activeRun === run) activeRun = undefined;
+			run.close();
 		}
 	}
-	r.get('/state',c=>{
+	function startRun(work: (run: AssistantRun) => Promise<void>) {
+		const run = new AssistantRun();
+		const response = run.subscribe();
+		void withRun(run,work).catch(error => console.error('Assistant run failed',error));
+		return response;
+	}
+	function state() {
 		const messages=db.prepare("SELECT id,role,content,kind,meta,created_at FROM assistant_message WHERE kind IN ('message','event','proposal','proactive','new_thread') ORDER BY rowid").all().map((row:any)=>({...row,content:row.role==='assistant'?cleanReply(row.content):row.content,meta:JSON.parse(row.meta)}));
 		const memory=db.prepare('SELECT content,version,updated_at FROM assistant_memory WHERE id=1').get();
 		const settings=db.prepare('SELECT * FROM assistant_settings WHERE id=1').get();
-		return c.json({enabled:!!DEEPSEEK_API_KEY,time_zone:TZ_APP,messages,approvals:pendingApprovals(db),memory,settings,plans:db.prepare("SELECT * FROM assistant_plan WHERE status='planned' AND date>=? ORDER BY date,start_min LIMIT 100").all(today())});
+		return {active_run_id:activeRun?.id,enabled:!!DEEPSEEK_API_KEY,time_zone:TZ_APP,messages,approvals:pendingApprovals(db),memory,settings,plans:db.prepare("SELECT * FROM assistant_plan WHERE status='planned' AND date>=? ORDER BY date,start_min LIMIT 100").all(today())};
+	}
+	r.get('/state',c=>c.json(state()));
+	r.get('/runs/:id',c=>{
+		const run = activeRun;
+		if (!run || run.id !== c.req.param('id')) return c.body(null,204);
+		// 同步读取历史并接入增量，避免重连时遗漏已落库的追加指令或重复正文。
+		return run.subscribe({state:state(), ...run.preview(), pending:run.pending, accepting:run.accepting});
 	});
 	function resetContext(clear:boolean) {
 		tx(db,()=>{
@@ -511,6 +561,7 @@ export function assistantRoutes(db: DatabaseSync) {
 		if (activeRun) {
 			activeRun.discarded = true;
 			activeRun.controller.abort();
+			activeRun.close();
 		}
 		activeRun = undefined;
 	}
@@ -610,11 +661,7 @@ export function assistantRoutes(db: DatabaseSync) {
 		const created = at();
 		append(db,'user',body.message,'message',{},created);
 		db.prepare('UPDATE assistant_settings SET last_activity_at=? WHERE id=1').run(created);
-		return streamSSE(c, stream => withRun(async run => {
-			stream.onAbort(() => run.controller.abort());
-			const emit: Emit = (event,data) => stream.writeSSE({event,data:JSON.stringify(data)});
-			await runAgent(db, run, c.req.raw.signal, emit);
-		}));
+		return startRun(run => runAgent(db,run));
 	});
 	r.post('/steer',async c=>{
 		const body= parse(chatBody.extend({run_id:z.string().min(1)}), await c.req.json().catch(()=>({})));
@@ -676,7 +723,8 @@ export function assistantRoutes(db: DatabaseSync) {
 		const omitted = all.length-selected.size;
 		const result = decision==='approve' ? `已执行 ${selected.size} 项改动${omitted ? '，跳过 '+omitted+' 项' : ''}。` : '已取消这项方案，没有执行改动。';
 		const receipt = {decision,actions:descriptions.filter((_,i)=>selected.has(i)),omitted,result};
-		const proceed = async (run: AssistantRun, emit: Emit) => {
+		const proceed = async (run: AssistantRun) => {
+			const emit = run.emit;
 			if (failure) await emit('rolled_back',failure);
 			else await emit('committed',receipt);
 			if (!selected.size || !DEEPSEEK_API_KEY) {
@@ -694,15 +742,12 @@ export function assistantRoutes(db: DatabaseSync) {
 				const previous:string[]=JSON.parse(String(saved.meta)).previous_approvals??[];
 				resume = {ids:new Set([...previous,id]),rounds};
 			}
-			await runAgent(db,run,c.req.raw.signal,emit,failure?'rolled_back':'committed',resume);
+			await runAgent(db,run,failure?'rolled_back':'committed',resume);
 		};
 		if (c.req.header('Accept')?.includes('text/event-stream')) {
-			return streamSSE(c, stream => withRun(async run => {
-				stream.onAbort(() => run.controller.abort());
-				await proceed(run, (event,data) => stream.writeSSE({event,data:JSON.stringify(data)}));
-			}));
+			return startRun(proceed);
 		}
-		await withRun(run => proceed(run, async()=>{}));
+		await withRun(new AssistantRun(),proceed);
 		if (failure) throw badRequest(failure.message,failure);
 		return c.json({...receipt,pending:pendingApprovals(db)});
 	});
@@ -717,8 +762,9 @@ export function assistantRoutes(db: DatabaseSync) {
 type Emit = (event:string, data:unknown)=>Promise<void>;
 type Resume = {ids:Set<string>; rounds:unknown[]};
 
-async function runAgent(db: DatabaseSync, run: AssistantRun, requestSignal: AbortSignal, emit: Emit, continuing?:'committed'|'rolled_back', resume?: Resume) {
-	const signal = AbortSignal.any([requestSignal, run.controller.signal]);
+async function runAgent(db: DatabaseSync, run: AssistantRun, continuing?:'committed'|'rolled_back', resume?: Resume) {
+	const signal = run.controller.signal;
+	const emit = run.emit;
 	if (signal.aborted) return;
 	const settings=db.prepare('SELECT * FROM assistant_settings WHERE id=1').get() as any;
 	const summary=String(settings.summary??'');
@@ -755,6 +801,8 @@ async function runAgent(db: DatabaseSync, run: AssistantRun, requestSignal: Abor
 	const actions: Action[] = [];
 	let lastUserAt=String(history.findLast(row=>row.role==='user')?.created_at??at());
 	let automaticCount = 0;
+	let thought = '';
+	run.preview = () => ({text:full, thought, count:toolCount, names:[...names], issue:lastIssue});
 	function saveInstructions() {
 		const incoming = run.pending.splice(0);
 		for (const item of incoming) {
@@ -780,6 +828,7 @@ async function runAgent(db: DatabaseSync, run: AssistantRun, requestSignal: Abor
 		messages.push(...instructions);
 		rounds.push(...instructions);
 		full = '';
+		thought = '';
 		lastIssue = '';
 		citations.length = 0;
 		actions.length = 0;
@@ -792,13 +841,18 @@ async function runAgent(db: DatabaseSync, run: AssistantRun, requestSignal: Abor
 			const base = toolCount;
 			const stepSignal=AbortSignal.any([signal,AbortSignal.timeout(120_000)]);
 			const reply = await deepseek(DEEPSEEK_API_KEY,messages,stepSignal,async text=>{
+				thought = '';
 				full += text;
 				await emit('delta',{text});
 			},async (count,name)=>{
+				thought = '';
 				toolCount = Math.max(toolCount,base+count);
 				if (name) names.add(name);
 				await emit('tool',{count:toolCount,name});
-			},!!settings.web_enabled,text=>emit('thinking',{text}),!!continuing);
+			},!!settings.web_enabled,text=>{
+				thought = (thought+text).slice(-512);
+				return emit('thinking',{text});
+			},!!continuing);
 			signal.throwIfAborted();
 			promptTokens = reply.promptTokens || promptTokens;
 			cacheHitTokens = reply.cacheHitTokens || cacheHitTokens;
@@ -889,7 +943,7 @@ async function runAgent(db: DatabaseSync, run: AssistantRun, requestSignal: Abor
 					});
 				}
 				if (problem) await emit('tool_error',problem);
-				else await emit('mutated',{names:automatic.map(item=>item.action.name)});
+				else await emit('mutated',{runId:run.id,count:automaticCount,names:automatic.map(item=>item.action.name)});
 			}
 			signal.throwIfAborted();
 			for (const {action,part} of writes) {
@@ -924,6 +978,9 @@ async function runAgent(db: DatabaseSync, run: AssistantRun, requestSignal: Abor
 		} else {
 			messageId=append(db,'assistant',full || (continuing==='rolled_back' ? '改动未写入，请核对后重新提出请求。' : continuing ? '已处理所选改动。' : '查询完成。'),'message',{tools:toolCount,names:[...names],citations,cache_hit_tokens:cacheHitTokens});
 		}
+		// 正文已经入库，后续整理上下文期间重连时不能再展示同一份草稿。
+		full = '';
+		thought = '';
 		db.prepare('UPDATE assistant_settings SET last_activity_at=? WHERE id=1').run(at());
 		if (promptTokens>=200_000 || settings.compact_due) {
 			if (actions.length) db.prepare('UPDATE assistant_settings SET compact_due=1 WHERE id=1').run();

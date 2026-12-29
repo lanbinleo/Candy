@@ -503,11 +503,43 @@ async function pendingChat() {
 		while (await read()) { /* 读取剩余事件 */ }
 		return body;
 	}
-	return {runId, upstream, finish};
+	return {runId, upstream, finish, reader, release};
 }
 
 const setAuto = (auto_execute: boolean) => request('/settings', {
 	method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({auto_execute})
+});
+
+it('finishes a chat without any connected readers and releases the active run', async () => {
+	const {runId,reader,release,upstream} = await pendingChat();
+	await reader.cancel();
+	expect((await getState()).active_run_id).toBe(runId);
+	expect((await post('/chat',{message:'重复发送'})).status).toBe(409);
+	release(reply('已在后台完成'));
+	await vi.waitFor(async()=>expect((await getState()).active_run_id).toBeUndefined());
+	expect((await getState()).messages.map((m:any)=>m.content)).toEqual(['创建一个任务','已在后台完成']);
+	expect((await request('/runs/'+runId)).status).toBe(204);
+	expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+it('resumes an approval response after disconnection without replaying its write', async () => {
+	const approval = await propose('create_task',{title:'只执行一次'});
+	let release!: (response:Response)=>void;
+	const upstream = vi.fn().mockReturnValueOnce(new Promise<Response>(resolve=>{release=resolve;}));
+	vi.stubGlobal('fetch',upstream);
+	const response = await post('/approvals/'+approval.id, {decision:'approve'}, true);
+	await response.body!.cancel();
+	const id = (await getState()).active_run_id;
+	const resumed = await request('/runs/'+id);
+	expect(resumed.status).toBe(200);
+	release(reply('已经完成审批后的处理'));
+	const events = await resumed.text();
+	expect(events).toContain('event: snapshot');
+	expect(events).toContain('event: delta');
+	expect(events).toContain('event: done');
+	expect((await getState()).messages.at(-1).content).toBe('已经完成审批后的处理');
+	expect(db.prepare('SELECT count(*) AS n FROM task').get()?.n).toBe(1);
+	expect(upstream).toHaveBeenCalledTimes(1);
 });
 
 it('queues a steering message until the current model step completes, then skips stale writes',async()=>{

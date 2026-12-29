@@ -33,7 +33,7 @@ export interface VoiceResult { task: VoiceTask | null; transcript?: string }
 export interface AssistantMessage { id:string; role:'user'|'assistant'|'system'|'tool'; content:string; kind:string; meta:Record<string, any>; created_at:string }
 export interface AssistantApproval { id:string; created_at:string; actions:{name:string;description:string;args?:{title?:string;content?:string;subtasks?:(string|{title:string;subtasks?:string[]})[];source_at?:string}}[] }
 export interface AssistantPlan { id:string;date:string;start_min:number;duration_min:number;title:string;task_id:string|null;status:'planned'|'done'|'cancelled';created_at:string }
-export interface AssistantState { time_zone?:string; enabled:boolean; messages:AssistantMessage[]; approvals:AssistantApproval[]; memory:{content:string;version:number;updated_at:string}; settings:Record<string,any>; plans:AssistantPlan[] }
+export interface AssistantState { active_run_id?:string; time_zone?:string; enabled:boolean; messages:AssistantMessage[]; approvals:AssistantApproval[]; memory:{content:string;version:number;updated_at:string}; settings:Record<string,any>; plans:AssistantPlan[] }
 
 export interface Candy { id: string; title: string; tier: number | null; subs: number; completed_at: string }
 export interface Stats {
