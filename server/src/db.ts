@@ -20,9 +20,14 @@ CREATE TABLE IF NOT EXISTS task (
   updated_at TEXT NOT NULL,
   completed_at TEXT,
   due_date TEXT,
+  due_time TEXT,
   deleted_at TEXT,
   fa TEXT NOT NULL DEFAULT '{}',
   rev INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS merged_task (
+  source TEXT PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
+  target TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_task_rev ON task(rev);
 CREATE INDEX IF NOT EXISTS idx_task_parent ON task(parent_id);
@@ -101,6 +106,9 @@ export function openDb(path: string): DatabaseSync {
 	}
 	if (!db.prepare("SELECT 1 FROM pragma_table_info('task') WHERE name='due_date'").get()) {
 		db.exec('ALTER TABLE task ADD COLUMN due_date TEXT');
+	}
+	if (!db.prepare("SELECT 1 FROM pragma_table_info('task') WHERE name='due_time'").get()) {
+		db.exec('ALTER TABLE task ADD COLUMN due_time TEXT');
 	}
 	db.exec('CREATE INDEX IF NOT EXISTS idx_task_due_date ON task(due_date)');
 	db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('rev', 0)").run();

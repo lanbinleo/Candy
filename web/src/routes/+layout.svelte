@@ -27,6 +27,7 @@
 		{ href: '/settings', label: '设置', paths: ['M4 8h8', 'M17.5 8H20', 'M4 16h2.5', 'M12 16h8', 'M15 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z', 'M9.5 13.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z'] }
 	];
 
+	const compact = $derived(page.url.pathname === '/capture');
 	const isLogin = $derived(page.url.pathname === '/login');
 	const active = (href: string) => (href === '/' ? page.url.pathname === '/' : href === '/jar' ? page.url.pathname.startsWith('/jar') || page.url.pathname === '/done' : page.url.pathname.startsWith(href));
 
@@ -34,7 +35,7 @@
 	// 若被 $effect 追踪，这个 effect 会自己失效自己，形成每秒几十次同步的死循环。
 	let started = false;
 	$effect(() => {
-		if (isLogin) {
+		if (isLogin || compact) {
 			ready = true;
 			return;
 		}
@@ -56,12 +57,12 @@
 	});
 
 	$effect(() => {
-		if (import.meta.env.DEV || typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+		if (compact || import.meta.env.DEV || typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !window.isSecureContext) return;
 		navigator.serviceWorker.register(`/sw.js?v=${encodeURIComponent(version)}`, { updateViaCache: 'none' }).catch(() => {});
 	});
 
 	$effect(() => {
-		if (!isLogin && ready) return untrack(() => outbox.start());
+		if (!compact && !isLogin && ready) return untrack(() => outbox.start());
 	});
 
 	// 只在「离线」或「有待同步」时提示；平时不占版面
@@ -74,7 +75,7 @@
 	<title>Candy</title>
 </svelte:head>
 
-{#if isLogin}
+{#if isLogin || compact}
 	{@render children()}
 {:else if ready}
 	<div class="shell" class:chat={page.url.pathname === '/assistant'}>

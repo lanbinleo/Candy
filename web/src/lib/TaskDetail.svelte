@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Note from './Note.svelte';
+	let editor=$state<Note>()!, title=$state<HTMLTextAreaElement>()!, caret=0;
 	// 任务详情内容：父级链条、状态、Tier / 标记、子任务、时间戳。弹层和独立页面共用。
 	import { store } from './store.svelte.ts';
 	import { toast } from './toast.svelte.ts';
@@ -20,6 +22,7 @@
 
 	const kids = $derived(store.children(id));
 	let newKid = $state('');
+	let addingTime = $state('');
 	function addKid() {
 		if (store.add(newKid, id)) newKid = '';
 	}
@@ -56,8 +59,14 @@
 			</nav>
 		{/if}
 
-		<textarea class="title" aria-label="任务标题" rows="1" value={t.title} onchange={rename}
-			onkeydown={(e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.currentTarget.blur(); } }}></textarea>
+		<textarea bind:this={title} maxlength="500" class="title" aria-label="任务标题" rows="1" value={t.title} onchange={rename}
+			onkeydown={(e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault();
+				if(e.shiftKey){caret=title.selectionStart;void editor.edit();} else title.blur();
+			} }}></textarea>
+		{#key id}
+			<Note bind:this={editor} value={t.note} add change={v=>store.edit(id,{note:v||null})}
+				back={()=>{title.focus();title.setSelectionRange(caret,caret);}} />
+		{/key}
 
 		<section>
 			<span class="label">状态</span>
@@ -87,7 +96,18 @@
 					onchange={e => {
 						if (e.currentTarget.reportValidity()) store.edit(id, { due_date: e.currentTarget.value || null });
 					}} />
-				{#if t.due_date}<button class="clear-date" onclick={() => store.edit(id, { due_date: null })}>清除</button>{/if}
+				{#if t.due_date}<button class="clear-date" onclick={() => { addingTime=''; store.edit(id, { due_date: null }); }}>清除</button>{/if}
+			</div>
+			<div class="due-edit">
+				{#if t.due_date}
+					{#if t.due_time || addingTime === id}
+						<input type="time" aria-label="截止时间" value={t.due_time ?? ''}
+							onchange={e => store.edit(id, {due_time:e.currentTarget.value || null})} />
+						<button class="clear-date" onclick={() => { addingTime=''; store.edit(id,{due_time:null}); }}>清除时间</button>
+					{:else}
+						<button class="clear-date" onclick={() => addingTime=id}>＋ 添加时间</button>
+					{/if}
+				{/if}
 			</div>
 		</section>
 

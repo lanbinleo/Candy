@@ -1,5 +1,6 @@
 // 本地优先的任务仓库：缓存 + 离线队列 + 同步（见 docs/01-prd.md「同步协议」）
 import { api, ApiError, type Change, type Fields, type Task, type VoiceTask } from './api.ts';
+import { clockAt } from './capture.ts';
 import { dayFormatter } from './stats.ts';
 
 const K_TASKS = 'candy-tasks';
@@ -38,7 +39,8 @@ class Store {
 	ready = $state(false);
 	timeZone = $state('Asia/Shanghai');
 	dayOf = $derived(dayFormatter(this.timeZone));
-	today = $state(this.dayOf(new Date().toISOString()));
+	clock = $state(clockAt(new Date(), this.timeZone));
+	today = $derived(this.clock.today);
 
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private again = false;
@@ -62,13 +64,13 @@ class Store {
 		this.online = navigator.onLine;
 
 		// 监听器存下来，卸载时能真正撤掉（否则切页面会越积越多）
-		const updateDay = () => { this.today = this.dayOf(new Date().toISOString()); };
+		const updateDay = () => { this.clock = clockAt(new Date(), this.timeZone); };
 		const setZone = (zone: string) => {
 			if (!zone || zone === this.timeZone) return;
 			try {
-				const today = dayFormatter(zone)(new Date().toISOString());
+				const clock = clockAt(new Date(), zone);
 				this.timeZone = zone;
-				this.today = today;
+				this.clock = clock;
 				save(K_ZONE, zone);
 			} catch { /* 浏览器无法识别的时区沿用上次配置 */ }
 		};
@@ -140,8 +142,12 @@ class Store {
 	// —— 视图查询 ——
 	live = $derived(Object.values(this.tasks).filter((t) => !t.deleted_at));
 	dueTasks = $derived(this.live.filter(t => t.due_date && t.status !== 'done' && t.status !== 'cancelled'));
-	dueToday = $derived(this.dueTasks.filter(t => t.due_date === this.today).length);
-	overdue = $derived(this.dueTasks.filter(t => t.due_date! < this.today).length);
+	isOverdue(t: Task) {
+		return !!t.due_date && (t.due_date < this.today ||
+			(t.due_date === this.today && !!t.due_time && t.due_time < this.clock.time));
+	}
+	dueToday = $derived(this.dueTasks.filter(t => t.due_date === this.today && !this.isOverdue(t)).length);
+	overdue = $derived(this.dueTasks.filter(t => this.isOverdue(t)).length);
 
 	children(parentId: string | null): Task[] {
 		return this.live.filter((t) => t.parent_id === parentId).sort((a, b) => a.pos - b.pos || a.id.localeCompare(b.id));
@@ -170,11 +176,11 @@ class Store {
 
 	// —— 写操作 ——
 	/** 新建任务；顶层会识别标题里的 T1~T4 前缀。返回新任务 id */
-	add(title: string, parentId: string | null = null, opts: { after?: string | null; due_date?: string | null } = {}): string | null {
+	add(title: string, parentId: string | null = null, opts: { after?: string | null; before?: string; due_date?: string | null; due_time?: string | null; tier?: number | null; note?: string; delayed?: boolean } = {}): string | null {
 		let t = title.trim();
 		if (!t) return null;
-		let tier: number | null = null;
-		if (parentId == null) {
+		let tier = opts.tier ?? null;
+		if (parentId == null && opts.tier === undefined) {
 			const m = /^[Tt]([1-4])\s+(.+)$/.exec(t);
 			if (m) {
 				tier = Number(m[1]);
@@ -183,9 +189,12 @@ class Store {
 		}
 		const sibs = this.children(parentId);
 		const anchor = sibs.findIndex((s) => s.id === opts.after);
-		const index = opts.after === null ? 0 : anchor < 0 ? sibs.length : anchor + 1;
+		const index = opts.before ? Math.max(0,sibs.findIndex(s => s.id === opts.before)) : opts.after === null ? 0 : anchor < 0 ? sibs.length : anchor + 1;
 		const pos = this.positionAt(sibs, index);
 		const id = this.insert(t, parentId, pos, tier, 'manual', opts.due_date ?? null);
+		if (opts.note || opts.due_time || opts.delayed) this.enqueue(id, {
+			note:opts.note || null, due_time:opts.due_time ?? null, ...(opts.delayed ? {status:'delayed' as const} : {})
+		});
 		this.flush();
 		return id;
 	}
@@ -243,7 +252,10 @@ class Store {
 	}
 
 	edit(id: string, fields: Fields) {
-		if (this.tasks[id]) this.mutate(id, fields);
+		const t=this.tasks[id];
+		if (!t) return;
+		if (fields.due_time && fields.due_date === undefined) fields={ ...fields, due_date:t.due_date };
+		this.mutate(id, fields.due_date === null ? { ...fields, due_time:null } : fields);
 	}
 
 	/** 勾选子项（单个，不连带） */
@@ -304,7 +316,8 @@ class Store {
 		const sibs = this.children(parent.parent_id);
 		const i = sibs.findIndex((s) => s.id === parent.id);
 		const pos = sibs[i + 1] ? (parent.pos + sibs[i + 1].pos) / 2 : parent.pos + 1;
-		this.mutate(id, { parent_id: parent.parent_id, pos, tier: parent.parent_id == null ? parent.tier : null });
+		this.mutate(id, { parent_id: parent.parent_id, pos, tier: parent.parent_id == null ? parent.tier : null,
+			...(parent.parent_id == null && parent.status === 'delayed' && t.status === 'todo' ? {status:'delayed' as const} : {}) });
 	}
 
 	// —— 同步 ——
@@ -340,7 +353,7 @@ class Store {
 			if (e instanceof ApiError && e.status === 0) this.online = false;
 			else if (e instanceof ApiError && e.status === 401) {
 				this.error = '登录已过期';
-				window.location.href = '/login';
+				if (location.pathname !== '/capture') window.location.href = '/login';
 			} else this.error = (e as Error).message;
 		} finally {
 			this.inFlight = undefined;

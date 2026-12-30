@@ -1,4 +1,5 @@
 // API 路由：同步、任务查询与增删改（会话校验在 app.ts 里已经做完）
+import { taskMerge } from './task-merge.ts';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -30,6 +31,8 @@ function withCompletion(f: Record<string, any>, now: string): Record<string, any
 
 export function routes(db: DatabaseSync) {
 	const r = new Hono();
+	const merge = taskMerge(db);
+	r.post('/tasks/merge', async c => c.json(merge(await json(c))));
 
 	// —— 同步：GET 拉增量；POST 提交一批变更并带回增量
 	r.get('/sync', (c) => {
@@ -92,9 +95,14 @@ export function routes(db: DatabaseSync) {
 	// —— 修改：状态、标题、Tier、标记、排序、父级
 	r.patch('/tasks/:id', async (c) => {
 		const id = c.req.param('id');
-		if (!getTask(db, id)) throw notFound('任务');
 		const f: Record<string, any> = parse(fieldsSchema, await json(c));
-		const now = nowISO();
+		const row = getTask(db, id);
+		if (!row) throw notFound('任务');
+		if (f.due_time && f.due_date === undefined) {
+			if (!row.due_date) throw badRequest('请先设置截止日期');
+			f.due_date = row.due_date;
+		}
+		const now = new Date(Math.max(Date.now(), Date.parse(row.updated_at) + 1)).toISOString();
 		tx(db, () => applyChange(db, { id, updated_at: now, fields: withCompletion(f, now) }));
 		return c.json(toTask(getTask(db, id)!));
 	});

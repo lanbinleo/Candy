@@ -95,3 +95,84 @@ describe('糖果罐统计', () => {
 		expect(s.timeline).toHaveLength(0);
 	});
 });
+
+describe('分钟级截止与合并', () => {
+	it('拒绝非法时刻，改期保留时间，清除日期后旧时间不复活', () => {
+		const db = openDb(':memory:');
+		const change = (s: number, fields: Parameters<typeof applyChange>[1]['fields']) =>
+			applyChange(db, { id: 'x', updated_at:T(s), fields });
+		expect(changeSchema.safeParse({ id:'x', updated_at:T(0), fields:{due_time:'24:00'} }).success).toBe(false);
+		expect(() => change(0,{title:'x', due_time:'00:00'})).toThrow();
+		change(1,{ title:'x', due_date:'2026-12-05', due_time:'00:00' });
+		change(2,{ due_date:'2026-12-06' });
+		expect(getTask(db,'x')?.due_time).toBe('00:00');
+		change(4,{ due_date:null });
+		change(3,{ due_time:'11:22' });
+		expect(getTask(db,'x')).toMatchObject({due_date:null, due_time:null});
+	});
+
+	it('预览并原子迁移子项、计划和备注，撤销可以恢复', async () => {
+		const { routes } = await import('../src/routes.ts');
+		const db = openDb(':memory:');
+		for (const [pos,id] of ['a','b','c'].entries()) applyChange(db, {id,updated_at:T(1),
+			fields:{ title:id, pos, note:id, parent_id:id === 'c' ? 'b' : null }});
+		db.exec("INSERT INTO assistant_plan (id,date,start_min,duration_min,title,task_id,created_at) VALUES ('p','2026-12-01',0,10,'p','b','2026-12-01')");
+		const app = routes(db);
+		const post = async (body:unknown) => (await app.request('/tasks/merge',{method:'POST',body:JSON.stringify(body)})).json() as Promise<any>;
+		const request = {target:'a',source:'b',targetRev:1,sourceRev:2};
+		const preview = await post(request);
+		expect(preview.preview).toContain('计划');
+		const result = await post({...request,confirm:preview.version});
+		expect(getTask(db,'a')).toMatchObject({title:'ab',note:'a\n\nb'});
+		expect(getTask(db,'c')?.parent_id).toBe('a');
+		expect(db.prepare('SELECT task_id FROM assistant_plan').get()?.task_id).toBe('a');
+		await post({undo:result.undo});
+		expect(getTask(db,'b')?.deleted_at).toBeNull();
+		expect(getTask(db,'c')?.parent_id).toBe('b');
+		expect(db.prepare('SELECT task_id FROM assistant_plan').get()?.task_id).toBe('b');
+	});
+});
+
+describe('跨设备变更', () => {
+	it('已清除的日期不接受孤立时分，同一毫秒清除优先', () => {
+		for (const order of [[2,3],[3,2],[2,2]]) {
+			const db=openDb(':memory:');
+			applyChange(db,{id:'x',updated_at:T(1),fields:{title:'x',due_date:'2026-12-31'}});
+			applyChange(db,{id:'x',updated_at:T(order[0]!),fields:{due_time:'11:00'}});
+			applyChange(db,{id:'x',updated_at:T(order[1]!),fields:{due_date:null}});
+			applyChange(db,{id:'x',updated_at:T(4),fields:{due_time:'21:00',note:'保留'}});
+			expect(getTask(db,'x')).toMatchObject({due_date:null,due_time:null,note:'保留'});
+		}
+	});
+
+	it('合并后补传的子项跟随目标，离线备注保留，未改的字段不推进时间戳', async () => {
+		const { taskMerge } = await import('../src/task-merge.ts');
+		const db=openDb(':memory:');
+		for(const id of ['a','b']) applyChange(db,{id,updated_at:T(1),fields:{title:id}});
+		taskMerge(db)({target:'a',source:'b',targetRev:1,sourceRev:2});
+		applyChange(db,{id:'x',updated_at:T(2),fields:{title:'x',parent_id:'b'}});
+		expect(getTask(db,'x')?.parent_id).toBe('a');
+		for(const id of ['a','b']) {
+			applyChange(db,{id,updated_at:T(2),fields:{note:'离线修改'}});
+			expect(getTask(db,id)).toMatchObject({note:'离线修改',deleted_at:null});
+		}
+	});
+
+	it('升级旧库不产生默认时间，导出再导入保留分钟', async () => {
+		const { routes } = await import('../src/routes.ts');
+		const { mkdtempSync } = await import('node:fs');
+		const path=mkdtempSync('/tmp/candy-migrate-')+'/test.db';
+		const old=openDb(path);
+		applyChange(old,{id:'o',updated_at:T(1),fields:{title:'旧任务',due_date:'2026-12-30'}});
+		old.exec('ALTER TABLE task DROP COLUMN due_time');
+		old.close();
+		const db=openDb(path);
+		expect(getTask(db,'o')?.due_time).toBeNull();
+		applyChange(db,{id:'o',updated_at:T(2),fields:{due_time:'23:59'}});
+		const app=routes(db);
+		const backup=await (await app.request('/export')).text();
+		expect((await app.request('/import',{method:'POST',body:backup})).ok).toBe(true);
+		expect(getTask(db,'o')?.due_time).toBe('23:59');
+		db.close();
+	});
+});

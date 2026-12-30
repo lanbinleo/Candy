@@ -20,12 +20,13 @@ export interface Task {
 	updated_at: string;
 	completed_at: string | null;
 	due_date: string | null;
+	due_time?: string | null;
 	deleted_at: string | null;
 	rev: number;
 }
 
 /** 可同步的字段（和服务端 fieldsSchema 对应） */
-export type Fields = Partial<Pick<Task, 'parent_id' | 'pos' | 'title' | 'status' | 'tier' | 'flag' | 'note' | 'source' | 'source_ref' | 'created_at' | 'completed_at' | 'due_date' | 'deleted_at'>>;
+export type Fields = Partial<Pick<Task, 'parent_id' | 'pos' | 'title' | 'status' | 'tier' | 'flag' | 'note' | 'source' | 'source_ref' | 'created_at' | 'completed_at' | 'due_date' | 'due_time' | 'deleted_at'>>;
 export interface Change { id: string; updated_at: string; fields: Fields }
 export interface SyncResult { rev: number; tasks: Task[] }
 export interface VoiceTask { title: string; tier: number; due_date?: string | null; subtasks: string[]; question: string }

@@ -1,12 +1,12 @@
 <script lang="ts">
 	import TaskNode from '#lib/TaskNode.svelte';
 	import TodoCalendar, { type CalendarView } from '#lib/TodoCalendar.svelte';
-	import VoiceInput from '#lib/VoiceInput.svelte';
+	import QuickEntry from '#lib/QuickEntry.svelte';
 	import type { Task } from '#lib/api.ts';
 	import { store } from '#lib/store.svelte.ts';
 	import { toggleKids, ui } from '#lib/ui.svelte.ts';
 
-	let text = $state('');
+
 	let showDelayed = $state(false);
 	let showToday = $state(true);
 	const day = $derived(store.today);
@@ -37,10 +37,6 @@
 			.sort((a, b) => Date.parse(b.completed_at!) - Date.parse(a.completed_at!))
 	);
 
-	function add() {
-		if (store.add(text, null, view !== 'list' ? { due_date: calendarSelected } : {})) text = '';
-	}
-
 </script>
 
 <div class="stack page">
@@ -63,14 +59,7 @@
 		</div>
 	</header>
 
-	<div class="quick-entry">
-		<input data-testid="quick-add" {placeholder} aria-label={placeholder} bind:value={text} onkeydown={(e) => e.key === 'Enter' && !e.isComposing && add()} />
-		<VoiceInput defaultDueDate={view !== 'list' ? calendarSelected : null} />
-		<button class="submit" data-testid="quick-submit" disabled={!text.trim()} onclick={add} aria-label="添加">
-			<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
-		</button>
-	</div>
-
+	<QuickEntry {placeholder} date={view !== 'list' ? calendarSelected : null} />
 	{#if view === 'list' && (store.dueToday || store.overdue)}
 		<div class="due-reminder notice" role="status">
 			<span>{#if store.overdue}已过期 {store.overdue} 项{/if}{#if store.overdue && store.dueToday} · {/if}{#if store.dueToday}今天截止 {store.dueToday} 项{/if}</span>

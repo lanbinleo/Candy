@@ -12,7 +12,9 @@
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"test:e2e": "playwright test"
+		"test:e2e": "playwright test",
+		"test:capture": "node --test tests/capture.test.ts",
+		"test:desktop": "node tests/desktop.mjs"
 	},
 	"devDependencies": {
 		"@playwright/test": "^1.65.2",
@@ -25,5 +27,18 @@
 		"svelte-check": "^4.7.8",
 		"typescript": "^6.0.3",
 		"vite": "^8.3.8"
+	},
+	"dependencies": {
+		"@types/markdown-it": "^14.2.0",
+		"markdown-it": "^15.2.2",
+		"prosemirror-commands": "^1.7.3",
+		"prosemirror-history": "^1.5.3",
+		"prosemirror-inputrules": "^1.7.0",
+		"prosemirror-keymap": "^1.2.3",
+		"prosemirror-markdown": "^1.14.3",
+		"prosemirror-model": "^1.26.0",
+		"prosemirror-schema-list": "^1.6.1",
+		"prosemirror-state": "^1.4.4",
+		"prosemirror-view": "^1.46.0"
 	}
 }

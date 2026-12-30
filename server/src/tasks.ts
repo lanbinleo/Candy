@@ -23,6 +23,7 @@ export const fieldsSchema = z
 		source_ref: z.string().max(300).nullable(),
 		created_at: iso,
 		completed_at: iso.nullable(),
+		due_time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, '截止时间须为 HH:mm').nullable(),
 		due_date: z.string().nullable().refine((value) => value === null || isISODate(value), '截止日期须为 YYYY-MM-DD'),
 		deleted_at: iso.nullable()
 	})
@@ -39,7 +40,7 @@ export interface TaskRow {
 	title: string;
 	status: string;
 	tier: number | null;
-	flag: string | null;
+	flag: 'important' | 'star' | null;
 	note: string | null;
 	source: string | null;
 	source_ref: string | null;
@@ -47,6 +48,7 @@ export interface TaskRow {
 	updated_at: string;
 	completed_at: string | null;
 	due_date: string | null;
+	due_time: string | null;
 	deleted_at: string | null;
 	fa: string;
 	rev: number;
@@ -92,11 +94,31 @@ export function changesSince(db: DatabaseSync, since: number) {
  * 返回是否真的改动了数据。须在事务里调用。
  */
 export function applyChange(db: DatabaseSync, ch: Change): boolean {
-	const f = ch.fields as Record<string, any>;
+	const f: Record<string, any> = { ...ch.fields };
 	const ts = new Date(ch.updated_at).toISOString();
 	const row = getTask(db, ch.id);
+	// 清日期时同时清除时分，旧设备的延迟写入不能复活孤立的时分。
+	const clocks = JSON.parse(row?.fa ?? '{}') as Record<string, string>;
+	if (f.due_date === null && f.due_time) throw badRequest('请先设置截止日期');
+	if (f.due_date === null && ((clocks.due_date ?? '') < ts || (clocks.due_date === ts && row?.due_date))) {
+		f.due_time = null;
+		// 同一毫秒冲突时以清除为准。
+		delete clocks.due_date;
+		delete clocks.due_time;
+	}
+	if (f.due_time && !(f.due_date && (clocks.due_date ?? '') < ts) && !row?.due_date) {
+		if (clocks.due_date) delete f.due_time;
+		else throw badRequest('请先设置截止日期');
+	}
 	// 只校验会被合并的父级变更。同步和导入允许子项先到，最后一条成环的边仍会被拦截。
-	if (f.parent_id && (!row || (JSON.parse(row.fa).parent_id ?? '') < ts)) {
+	if (f.parent_id && (clocks.parent_id ?? '') < ts) {
+		// 合并之后才收到的离线子项要挂到仍然可见的目标，而非已删除的来源。
+		const merged = db.prepare('SELECT target FROM merged_task WHERE source=?');
+		let destination = merged.get(f.parent_id);
+		while (destination) {
+			f.parent_id = destination.target;
+			destination = merged.get(f.parent_id);
+		}
 		const seen = new Set([ch.id]);
 		const parent = db.prepare('SELECT parent_id FROM task WHERE id=?');
 		let id: string | null = f.parent_id;
@@ -113,13 +135,13 @@ export function applyChange(db: DatabaseSync, ch: Change): boolean {
 		const fa: Record<string, string> = {};
 		for (const k of Object.keys(f)) fa[k] = ts;
 		db.prepare(
-			`INSERT INTO task (id, parent_id, pos, title, status, tier, flag, note, source, source_ref, created_at, updated_at, completed_at, due_date, deleted_at, fa, rev)
-			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-		).run(ch.id, f.parent_id ?? null, f.pos ?? 0, f.title, f.status ?? 'todo', f.tier ?? null, f.flag ?? null, f.note ?? null, f.source ?? null, f.source_ref ?? null, f.created_at ?? ts, ts, f.completed_at ?? null, f.due_date ?? null, f.deleted_at ?? null, JSON.stringify(fa), nextRev(db));
+			`INSERT INTO task (id, parent_id, pos, title, status, tier, flag, note, source, source_ref, created_at, updated_at, completed_at, due_date, due_time, deleted_at, fa, rev)
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+		).run(ch.id, f.parent_id ?? null, f.pos ?? 0, f.title, f.status ?? 'todo', f.tier ?? null, f.flag ?? null, f.note ?? null, f.source ?? null, f.source_ref ?? null, f.created_at ?? ts, ts, f.completed_at ?? null, f.due_date ?? null, f.due_time ?? null, f.deleted_at ?? null, JSON.stringify(fa), nextRev(db));
 		return true;
 	}
 
-	const fa = JSON.parse(row.fa) as Record<string, string>;
+	const fa = clocks;
 	const sets: string[] = [];
 	const vals: any[] = [];
 	for (const [k, v] of Object.entries(f)) {
@@ -129,7 +151,16 @@ export function applyChange(db: DatabaseSync, ch: Change): boolean {
 		fa[k] = ts;
 	}
 	if (!sets.length) return false;
-	const updated = row.updated_at > ts ? row.updated_at : ts;
+	if (row.deleted_at && db.prepare('SELECT target FROM merged_task WHERE source=?').get(row.id)) {
+		// 另一设备编辑了合并前的源任务。保留为独立项，避免把不同字段覆盖到目标。
+		const edited = Object.keys(f).some(k => k !== 'deleted_at' && fa[k] === ts && f[k] !== row[k as keyof TaskRow]);
+		if (edited && f.deleted_at === undefined) {
+			sets.push('deleted_at = NULL');
+			fa.deleted_at = new Date(Math.max(Date.parse(row.updated_at)+1, Date.parse(ts))).toISOString();
+		}
+		if (edited || (f.deleted_at === null && fa.deleted_at === ts)) db.prepare('DELETE FROM merged_task WHERE source=?').run(row.id);
+	}
+	const updated = [row.updated_at,ts,fa.deleted_at ?? ''].sort().at(-1)!;
 	db.prepare(`UPDATE task SET ${sets.join(', ')}, updated_at = ?, fa = ?, rev = ? WHERE id = ?`).run(...vals, updated, JSON.stringify(fa), nextRev(db), ch.id);
 	return true;
 }

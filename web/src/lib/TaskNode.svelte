@@ -10,6 +10,9 @@
 	// 递归任务行：层数不限；顶层打勾 = 整块进糖果罐（带撤销），子项打勾只勾自己
 	import TaskNode from './TaskNode.svelte';
 	import Draft from './Draft.svelte';
+	import Note from './Note.svelte';
+	import { focusTitle, joinPrevious, navigate } from './outline.ts';
+	let editor=$state<Note>()!, title=$state<HTMLInputElement>()!, caret=0;
 	import { sortHandle } from './task-sort.ts';
 	import { store } from './store.svelte.ts';
 	import { toast } from './toast.svelte.ts';
@@ -31,7 +34,7 @@
 	const finished = $derived(children.filter(k => k.status === 'done').length);
 	const isTop = $derived(t?.parent_id == null);
 	const done = $derived(t?.status === 'done');
-	const dueState = $derived(!t?.due_date ? '' : (t.status === 'done' || t.status === 'cancelled') ? 'completed' : t.due_date < today ? 'overdue' : t.due_date === today ? 'today' : 'future');
+	const dueState = $derived(!t?.due_date ? '' : (t.status === 'done' || t.status === 'cancelled') ? 'completed' : store.isOverdue(t) ? 'overdue' : t.due_date === today ? 'today' : 'future');
 	const dueLabel = $derived(t?.due_date ? shortDueDate(t.due_date) : '');
 	const allKidsDone = $derived(children.length > 0 && finished === total);
 	let completedHidden = $state(true);
@@ -47,40 +50,74 @@
 		ui.draft = { parent: id, after: first ? null : undefined, text: '' };
 	}
 
-	function focusRow(rid: string) {
-		setTimeout(() => document.querySelector<HTMLInputElement>(`input[data-tid="${rid}"]`)?.focus(), 0);
-	}
-
 	function check() {
 		if (isTop && !done) toast.show('已放进糖果罐 🍬', store.complete(id));
 		else store.toggle(id);
 	}
 
+	function editNote() {
+		caret=title.selectionStart ?? title.value.length;
+		void editor.edit();
+	}
+
+	function listenNote(el:HTMLInputElement) {
+		el.addEventListener('edit-note',editNote);
+		return ()=>el.removeEventListener('edit-note',editNote);
+	}
+
 	function onkey(e: KeyboardEvent) {
-		if (e.isComposing) return;
-		const el = e.currentTarget as HTMLInputElement;
+		if (e.isComposing || navigate(e,title)) return;
+		const pos=title.selectionStart ?? 0;
+		const value=title.value;
 		if (e.key === 'Enter') {
 			e.preventDefault();
-			if (el.value.trim() && el.value !== t.title) store.edit(id, { title: el.value.trim() });
-			if (isTop) addChild(true);
-			else ui.draft = { parent: t.parent_id, after: id, text: '' };
+			if (e.shiftKey) {
+				editNote();
+				return;
+			}
+			if (!value.trim()) { title.value=t.title; return; }
+			const start=value.slice(0,pos).trim(), end=value.slice(pos).trim();
+			const group={tier:t.tier,delayed:t.status==='delayed'};
+			if (start && end && title.selectionEnd===pos) {
+				title.value=start;
+				store.edit(id,{title:start});
+				const next=store.add(end,t.parent_id,{...group,after:id});
+				if (next) void focusTitle(next,0);
+			} else {
+				if (value.trim() !== t.title) store.edit(id,{title:value.trim()});
+				if (!start && title.selectionEnd===0) ui.draft={parent:t.parent_id,before:id,text:'',...group};
+				else if (isTop) addChild(true);
+				else ui.draft = { parent: t.parent_id, after: id, text: '' };
+			}
 		} else if (e.key === 'Tab') {
 			e.preventDefault();
-			e.shiftKey ? store.outdent(id) : store.indent(id);
-			focusRow(id);
-		} else if (e.key === 'Backspace' && el.value === '') {
+			if (value.trim() && value.trim() !== t.title) store.edit(id,{title:value.trim()});
+			if (e.shiftKey) store.outdent(id);
+			else {
+				store.indent(id);
+				const parent = store.tasks[id]?.parent_id;
+				if (parent) setKidsHidden(parent,false);
+			}
+			void focusTitle(id,pos);
+		} else if (e.key === 'Backspace' && !pos && !title.selectionEnd && !e.ctrlKey && !e.altKey && !e.metaKey) {
 			e.preventDefault();
-			toast.show('已删除', store.remove(id));
+			if (!value) toast.show('已删除', store.remove(id));
+			else if(value.trim()){
+				if(value.trim()!==t.title) store.edit(id,{title:value.trim()});
+				void joinPrevious(store.tasks[id]!);
+			}
 		}
 	}
 
 	function commit(e: Event) {
 		const v = (e.currentTarget as HTMLInputElement).value.trim();
-		if (v && v !== t.title) store.edit(id, { title: v });
+		if (!v && t) (e.currentTarget as HTMLInputElement).value=t.title;
+		if (v && t && v !== t.title) store.edit(id, { title: v });
 	}
 </script>
 
 {#if t && !t.deleted_at}
+{#if !completed && ui.draft?.before===id}<Draft {depth}/>{/if}
 <div class="task task-level" class:top-level={depth === 0} data-sort-id={completed ? undefined : id} style="--d:{depth}">
 	<div class="row" class:capsule={depth === 0} data-id={completed ? undefined : id} data-tier={isTop ? t.tier : null} class:done>
 		<!-- 折叠槽位常驻：没有子项时也占位，保证所有标题左对齐 -->
@@ -106,8 +143,10 @@
 			{#if completed}
 				<span class="completed-title">{t.title}</span>
 			{:else}
-				<input data-tid={id} data-testid="title" value={t.title} onkeydown={onkey} onchange={commit} />
+				<input bind:this={title} {@attach listenNote} maxlength="500" data-tid={id} data-testid="title" value={t.title} onkeydown={onkey} onchange={commit} />
 			{/if}
+			<Note bind:this={editor} value={t.note} readonly={!!completed} change={v=>store.edit(id,{note:v||null})}
+				back={()=>{title?.focus();title?.setSelectionRange(caret,caret);}} />
 		</div>
 		{#if (isTop && t.tier) || t.due_date || total || t.status === 'cancelled'}
 			<div class="meta">
@@ -116,7 +155,7 @@
 				{#if t.due_date}
 					<span class="due" class:overdue={dueState === 'overdue'} class:due-today={dueState === 'today'} title={dueState === 'overdue' ? '已过期' : '截止日期'}>
 						<svg aria-hidden="true" viewBox="0 0 16 16"><rect x="2" y="3.5" width="12" height="11" rx="2"/><path d="M5 2v3m6-3v3M2 7h12"/></svg>
-						<time datetime={t.due_date} aria-label="截止日期 {t.due_date}">{dueLabel}</time>
+						<time datetime={t.due_date} aria-label="截止日期 {t.due_date}">{dueLabel}{t.due_time ? ' ' + t.due_time : ''}</time>
 					</span>
 				{/if}
 				{#if total}
@@ -157,7 +196,7 @@
 	{/if}
 
 	<!-- 草稿：追加为本任务的子项 / 插在本任务整块之后成为同级 -->
-	{#if !completed && ui.draft?.parent === id && ui.draft.after === undefined}
+	{#if !completed && ui.draft?.parent === id && ui.draft.after === undefined && !ui.draft.before}
 		<Draft depth={depth + 1} />
 	{/if}
 	{#if !completed && ui.draft?.after === id}
@@ -194,7 +233,10 @@
 	.chk:active .ring { transform: scale(.85); }
 	.chk:hover .ring { border-color: var(--pink); }
 	.chk.on .ring { background: var(--pink); border-color: var(--pink); }
-	.title-field { flex: 1; min-width: 0; display: grid; align-items: center; min-height: 44px; }
+	.row:has(:global(.note)) { align-items:flex-start; border-radius:var(--r-md); }
+	.row:has(:global(.note)) :is(.meta,.flag) { margin-top:13px; }
+	.row:has(:global(.note)) :is(.add,.open,.grip) { margin-top:5px; }
+	.title-field { grid-template-columns:minmax(0,1fr); flex: 1; min-width: 0; display: grid; align-items: center; min-height: 44px; }
 	.row[data-tier='1'] { --tier-fill: #fce8f1; --tier-accent: #f5c8de; --tier-ink: #8a365e; }
 	.row[data-tier='2'] { --tier-fill: #fff0dc; --tier-accent: #f8d9af; --tier-ink: #825019; }
 	.row[data-tier='3'] { --tier-fill: #e8f5e3; --tier-accent: #cde8c3; --tier-ink: #37682b; }
@@ -203,7 +245,7 @@
 	:global([data-theme='dark']) .row[data-tier='2'] { --tier-fill: #33291d; --tier-accent: #5a4326; --tier-ink: #f2cd98; }
 	:global([data-theme='dark']) .row[data-tier='3'] { --tier-fill: #20301e; --tier-accent: #35502f; --tier-ink: #b7dfa9; }
 	:global([data-theme='dark']) .row[data-tier='4'] { --tier-fill: #1d2a39; --tier-accent: #2f4560; --tier-ink: #aecdf0; }
-	input { width: 100%; min-width: 0; height: 44px; border: 0; background: transparent; font-size: 17px; outline: none; }
+	input { padding:0; width: 100%; min-width: 0; height: 44px; border: 0; background: transparent; font-size: 17px; outline: none; }
 	.completed-title { padding: 6px 2px; overflow-wrap: anywhere; }
 	.done input { color: var(--muted); text-decoration: line-through; }
 	.tier { font-size: 10px; font-weight: 600; line-height: 1; padding: 4px 7px; border-radius: 999px; flex: none; background: var(--tier-accent); color: var(--tier-ink); }

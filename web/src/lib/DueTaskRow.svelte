@@ -18,7 +18,8 @@
 		<span></span>
 	</button>
 	<button class="task-title" onclick={() => openTask(task.id)}>{task.title}</button>
-	{#if task.due_date && task.due_date < today}<span class="overdue">已过期</span>{/if}
+	{#if task.due_time}<time>{task.due_time}</time>{/if}
+	{#if task.due_date && (task.due_date < today || store.isOverdue(task))}<span class="overdue">已过期</span>{/if}
 	<button class="grip" use:dueDateHandle={{taskId:task.id,onMove}} aria-label="拖动以更改截止日期" title="拖到上方日期以改期">
 		<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><circle cx="5.5" cy="3" r="1.25"/><circle cx="10.5" cy="3" r="1.25"/><circle cx="5.5" cy="8" r="1.25"/><circle cx="10.5" cy="8" r="1.25"/><circle cx="5.5" cy="13" r="1.25"/><circle cx="10.5" cy="13" r="1.25"/></svg>
 	</button>

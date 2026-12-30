@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="UTF-8" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'"
+		/>
+		<title>Candy · 连接服务器</title>
+		<style>
+			:root {
+				color-scheme: light dark;
+				font:
+					16px system-ui,
+					sans-serif;
+			}
+			body {
+				margin: 0;
+				padding: 48px;
+			}
+			form {
+				display: grid;
+				gap: 16px;
+			}
+			h1 {
+				font-size: 30px;
+				margin: 0;
+			}
+			h1::before {
+				content: '●';
+				color: #ffb3d9;
+				margin-right: 10px;
+			}
+			p {
+				margin: 0 0 12px;
+				opacity: 0.68;
+			}
+			input,
+			button {
+				font: inherit;
+				border: 1px solid #9996;
+				padding: 14px;
+				border-radius: 18px;
+			}
+			button {
+				border: 0;
+				color: #28232b;
+				background: #ffb3d9;
+				cursor: pointer;
+			}
+			small {
+				color: #cc5987;
+			}
+		</style>
+	</head>
+	<body>
+		<form>
+			<h1>Candy</h1>
+			<p>连接你的 Candy 服务，开始速记。</p>
+			<label for="server">服务器地址</label>
+			<input id="server" type="url" required autofocus placeholder="https://candy.example.com" />
+			<button>继续</button>
+			<small></small>
+		</form>
+	</body>
+</html>

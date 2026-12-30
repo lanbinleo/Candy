@@ -23,13 +23,14 @@
 | `status` | enum | `todo` / `doing` / `done` / `cancelled` / `delayed` |
 | `tier` | number \| null | `1`~`4`，只对顶层有意义 |
 | `flag` | enum \| null | `important` / `star` / `null` |
-| `note` | string \| null | 备注 |
+| `note` | string \| null | Markdown 备注，最多 5000 个 UTF-16 单元 |
 | `source` | string \| null | 来源标记，例如 `my-agent` |
 | `source_ref` | string \| null | 外部唯一标识（如邮件 Message-ID），**唯一索引，幂等键** |
 | `created_at` | string | 创建时间（UTC ISO） |
 | `updated_at` | string | 最后修改时间 |
 | `completed_at` | string \| null | 完成时间 |
 | `due_date` | string \| null | 可选截止日期，`YYYY-MM-DD`；只代表最晚完成日 |
+| `due_time` | string \| null | 业务时区下的可选截止时分，24 小时制 `HH:mm` |
 | `deleted_at` | string \| null | 软删除时间 |
 | `rev` | number | 单调递增的同步游标，只读 |
 
@@ -37,7 +38,7 @@
 
 - 只有顶层任务会进「糖果罐」（`/stats` 的 `candies`）；子项各自记完成时间，用于时间线与热力图。
 - `status` 改成 `done` 且没给 `completed_at` 时，服务端自动补当前时间；改成其他状态会自动清空 `completed_at`。
-- `due_date` 可设为 `null` 清除，不填时默认为空；只校验有效日历日期，不隐含时区或时刻。
+- 清除 `due_date` 会清除时分。设置时分时必须已有日期或同时提交日期。仅清除 `due_time` 保留日期。没有时刻的待办在次日才过期。增量同步写入非空时分时请一并发送对应日期。
 - 删除是**软删除**，且会连同整棵子树一起标记。
 - 新建顶层任务时，标题以 `T1`~`T4` 开头会被自动识别成 Tier 并从标题里剥掉（`"T2 复习化学"` → `title="复习化学"`, `tier=2`）。
 
@@ -88,6 +89,12 @@ Content-Type: application/json
 ```
 
 只传要改的字段。返回修改后的完整任务。
+
+### 3.1 合并相邻同级待办
+
+向 `POST /api/tasks/merge` 提交前一项 `target`、当前项 `source` 的 ID 和各自的 `targetRev`、`sourceRev`。两项须同组、同状态、相邻且可编辑。先完成同步。普通项直接合并。若返回 `preview` 和 `version`，展示预览，用户同意后用原请求附带 `confirm` 等于该版本再次提交。任务或关联发生变化时刷新后重试。无法安全合并的属性冲突直接拒绝。
+
+成功返回 `undo` 和受影响的日迹日期 `dates`。将 `undo` 单独提交到同一接口可整次撤销。令牌在当前服务进程保留 60 秒，任务版本变化后拒绝撤销。合并和撤销后都要重新拉取增量。日迹和计划的任务引用一并迁移。关联源任务的离线子项同步时会跟随目标，源任务新收到的独立编辑可将其恢复为可见任务。
 
 ### 4. 删除任务（含子树）
 

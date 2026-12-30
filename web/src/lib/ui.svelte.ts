@@ -3,6 +3,9 @@ export interface Draft {
 	parent: string | null;
 	/** null = first child; undefined = append; id = after that sibling */
 	after?: string | null;
+	before?: string;
+	tier?: number | null;
+	delayed?: boolean;
 	text: string;
 }
 

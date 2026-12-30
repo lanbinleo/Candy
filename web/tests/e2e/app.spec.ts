@@ -548,6 +548,7 @@ test('标题、整体打勾提示、草稿输入框左边界一致', async ({ pa
 	const childId = (await findTask(page, c1))!.id;
 	const childX = await left(`div.row[data-id="${childId}"] input`);
 	await page.locator(`div.row[data-id="${pid}"] input`).click();
+	await page.locator(`div.row[data-id="${pid}"] input`).press('End');
 	await page.locator(`div.row[data-id="${pid}"] input`).press('Enter');
 	await expect(page.getByTestId('draft')).toBeVisible();
 	const draftX = await left('[data-testid="draft"]');
@@ -564,6 +565,7 @@ test('主任务回车展开已折叠的子项，在下一行插入并可连续�
 	await addSub(page, parent, existing);
 	await page.getByTestId('toggle-kids').click();
 	const row = await rowOf(page, parent);
+	await row.getByTestId('title').press('End');
 	await row.getByTestId('title').press('Enter');
 	const draft = page.getByTestId('draft');
 	await expect(draft).toBeFocused();

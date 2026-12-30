@@ -1,0 +1,21 @@
+// Merge the xkb option into the existing input section. Keep other user options.
+// The physical right Alt is AltGr, left Alt remains Mod1.
+input {
+    keyboard {
+        xkb {
+            options "lv3:ralt_switch"
+        }
+    }
+}
+
+// Optional after testing and enabling startup in Candy settings.
+// spawn-at-startup "candy-capture" "--background"
+
+binds {
+    Alt+C repeat=false { spawn "candy-capture"; }
+}
+
+window-rule {
+    match title=r#"^Candy · (速记|连接服务器)$"#
+    open-floating true
+}
