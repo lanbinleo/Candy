@@ -1,0 +1,26 @@
+[package]
+name = "candy-desktop"
+version = "0.1.1"
+edition = "2021"
+publish = false
+default-run = "candy-desktop"
+
+[features]
+automation = []
+
+[dependencies]
+gtk = "0.18"
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
+soup3 = "0.5"
+javascriptcore-rs = "1.1"
+url = "2"
+serde_json = "1"
+ksni = { version = "0.3.8", features = ["blocking"] }
+base64 = "0.22"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
+opt-level = 2

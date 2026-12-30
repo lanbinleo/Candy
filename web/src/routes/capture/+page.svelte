@@ -7,6 +7,7 @@
 	import { toast } from '#lib/toast.svelte.ts';
 
 	type Desktop = {
+		server?: string;
 		hide: () => void;
 		open: (id: string) => void;
 		configure: () => void;
@@ -17,7 +18,8 @@
 		onShow: (fn: (settings: boolean) => void) => () => void;
 	};
 	const app = (window as Window & { candy?: Desktop }).candy;
-	const defaults = { tray: 'T1', scope: '全部', smart: true, remember: true };
+	const serverName = app?.server ? new URL(app.server).host : location.host;
+	const defaults = { tray: 'T1', scope: '全部', smart: true, remember: true, scrollbar: '糖果粉' };
 	const prefKey = 'candy-desktop';
 	let prefs = $state({ ...defaults, ...JSON.parse(localStorage.getItem(prefKey) ?? '{}') });
 	let startup = $state(app?.auto ?? false);
@@ -80,7 +82,8 @@
 		return out;
 	});
 	$effect(() => {
-		localStorage.setItem(prefKey, JSON.stringify(prefs));
+		try { localStorage.setItem(prefKey, JSON.stringify(prefs)); }
+		catch { toast.show('本机空间不足，偏好设置未保存'); }
 	});
 	$effect(() => {
 		if (!app) return;
@@ -115,8 +118,11 @@
 		query = '';
 		active = -1;
 		await tick();
-		if (!openSettings) entry?.focus();
-		void store.sync();
+		if (!openSettings) {
+			if (locked) document.querySelector<HTMLInputElement>('input[type=password]')?.focus();
+			else entry?.focus();
+		}
+		store.refresh();
 	}
 	async function connect() {
 		error = '';
@@ -150,6 +156,7 @@
 			await api.login(password);
 			password = error = '';
 			store.error = '';
+			void store.sync();
 			await connect();
 		} catch (e) {
 			error = (e as Error).message;
@@ -226,13 +233,19 @@
 </script>
 
 <svelte:window
+	onkeydowncapture={(e) => {
+		if (!app || e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+		e.preventDefault();
+		e.stopPropagation();
+		hide();
+	}}
 	onkeydown={key}
 	onfocus={() => {
 		if (!settings && !searching) entry?.focus();
 	}}
 />
 <svelte:head><title>Candy · 速记</title></svelte:head>
-<main>
+<main class:styled={prefs.scrollbar !== '系统'} class:gray={prefs.scrollbar === '柔灰'}>
 	<header>
 		<img src="/icon-32.png" alt="" width="23" height="23" /> Candy
 		<span class="grow"></span>
@@ -248,7 +261,7 @@
 				void login();
 			}}
 		>
-			<p>登录到 {location.host}</p>
+			<p>登录到 {serverName}</p>
 			<input type="password" placeholder="Candy 密码" bind:value={password} autocomplete="current-password" />
 			<button class="btn pink block" disabled={busy}>登录</button>
 			{#if error}<p>{error}</p>{/if}
@@ -308,6 +321,11 @@
 		{#if settings}
 			<section class="settings">
 				<div class="shortcut">快捷键　左 Alt + C · niri</div>
+				<label>滚动条
+					<select bind:value={prefs.scrollbar}>
+						{#each ['糖果粉', '柔灰', '系统'] as style}<option>{style}</option>{/each}
+					</select>
+				</label>
 				{#if app}<label
 						>登录桌面时启动 <input
 							type="checkbox"
@@ -335,7 +353,7 @@
 				>
 				<label>识别日期和时间<input type="checkbox" bind:checked={prefs.smart} /></label>
 				<label>关闭后保留草稿<input type="checkbox" bind:checked={prefs.remember} /></label>
-				{#if app}<button onclick={app.configure}>更换服务器 · {location.host}</button>{/if}
+				{#if app}<button onclick={app.configure}>更换服务器 · {serverName}</button>{/if}
 				<button
 					disabled={!!store.pending}
 					onclick={async () => {
@@ -355,7 +373,7 @@
 				>
 			{:else if settings}已同步
 			{:else}
-				<span>↵ 创建　↑↓ 浏览　空格完成</span>
+				<span>↵ 创建　↑↓ 浏览　空格完成{app ? '　Esc 收起' : ''}</span>
 				<button onclick={() => (searching ? show() : search())}>{searching ? '返回' : '⌕ 搜索　Ctrl F'}</button>
 			{/if}
 		</footer>
@@ -367,7 +385,8 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--card);
-		min-height: 100dvh;
+		height: 100dvh;
+		overflow: auto;
 		padding: 14px 20px;
 		color: var(--ink);
 	}
@@ -380,7 +399,7 @@
 		gap: 10px;
 	}
 	header {
-		margin-bottom: 14px;
+		margin-bottom: 10px;
 		font-weight: 600;
 		-webkit-app-region: drag;
 	}
@@ -395,7 +414,51 @@
 		flex: 1;
 	}
 	.results {
-		margin-top: 12px;
+		margin-top: 8px;
+		overflow-y: auto;
+		min-height: 0;
+		flex: 1;
+		overscroll-behavior: contain;
+	}
+	.styled {
+		--thumb: var(--pink);
+		--thumb-hover: var(--pink-ink);
+	}
+	.styled.gray {
+		--thumb: var(--ring);
+		--thumb-hover: var(--muted);
+	}
+	/* Chromium 优先应用通用 scrollbar 属性，先取消全站的默认值。 */
+	.styled, .styled :global(*) {
+		scrollbar-width: auto;
+		scrollbar-color: auto;
+	}
+	@supports not selector(::-webkit-scrollbar) {
+		.styled, .styled :global(*) {
+			scrollbar-width: thin;
+			scrollbar-color: var(--thumb) transparent;
+		}
+	}
+	.styled :is(section, .results, section > div:first-child) {
+		padding-right: 6px;
+		margin-right: -6px;
+	}
+	.styled::-webkit-scrollbar,
+	.styled :global(*::-webkit-scrollbar) {
+		width: 8px;
+		height: 8px;
+		background: transparent;
+	}
+	.styled::-webkit-scrollbar-thumb,
+	.styled :global(*::-webkit-scrollbar-thumb) {
+		background: var(--thumb);
+		border: 2px solid transparent;
+		background-clip: padding-box;
+		border-radius: 10px;
+	}
+	.styled::-webkit-scrollbar-thumb:hover,
+	.styled :global(*::-webkit-scrollbar-thumb:hover) {
+		background-color: var(--thumb-hover);
 	}
 	.tier {
 		padding: 10px 8px 4px;
@@ -451,6 +514,15 @@
 	}
 	section:not([hidden]) {
 		flex: 1;
+		min-height: 0;
+	}
+	section:not(.settings, [hidden]) {
+		display: flex;
+		flex-direction: column;
+	}
+	section:not(.settings) > div:first-child {
+		max-height: 65%;
+		overflow-y: auto;
 	}
 	section :global(.tags) {
 		margin-top: 10px;
@@ -459,9 +531,9 @@
 		background: var(--card);
 		position: sticky;
 		bottom: 0;
-		margin-top: 14px;
+		margin-top: 8px;
 		justify-content: space-between;
-		padding: 12px 0;
+		padding: 8px 0 0;
 		border-top: 1px solid var(--line);
 		font-size: 13px;
 	}
@@ -487,6 +559,7 @@
 	.settings {
 		display: grid;
 		gap: 6px;
+		overflow-y: auto;
 	}
 	button:disabled {
 		opacity: 0.5;

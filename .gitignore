@@ -30,3 +30,5 @@ done-at.json
 /scripts/deploy-server.sh
 test-results/
 playwright-report/
+
+/desktop/target/

@@ -41,8 +41,12 @@
 	const result = $derived(capture(text, store.clock, date, ignored, smart));
 	$effect(() => {
 		if (!desktop) return;
-		if (remember && (text || note)) localStorage.setItem(key, JSON.stringify({ text, note, ignored }));
-		else localStorage.removeItem(key);
+		try {
+			if (remember && (text || note)) localStorage.setItem(key, JSON.stringify({ text, note, ignored }));
+			else localStorage.removeItem(key);
+		} catch {
+			toast.show('本机空间不足，草稿仅暂存在此窗口');
+		}
 	});
 	export function focus() {
 		input.focus();
@@ -56,11 +60,11 @@
 		if (!result.title) return;
 		if (result.title.length > 500) return toast.show('标题最多 500 字');
 		const { title, tier, due_time, due_date } = result;
-		if (store.add(title, null, { tier, due_date, due_time, note })) {
+		if (store.add(title, null, { tier, due_date, due_time, note, requireQueue: desktop })) {
 			clear();
 			focus();
 			submitted?.(keep);
-		}
+		} else toast.show('未创建任务，本地待同步队列无法保存，请释放空间后重试');
 	}
 	function edit() {
 		caret = input.selectionStart ?? text.length;

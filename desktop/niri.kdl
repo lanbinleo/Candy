@@ -12,10 +12,14 @@ input {
 // spawn-at-startup "candy-capture" "--background"
 
 binds {
-    Alt+C repeat=false { spawn "candy-capture"; }
+    Alt+C repeat=false hotkey-overlay-title="Candy · 速记" { spawn "candy-capture"; }
 }
 
 window-rule {
-    match title=r#"^Candy · (速记|连接服务器)$"#
+    match app-id="^candy-capture$"
     open-floating true
+    open-maximized false
+    open-fullscreen false
+    default-column-width { fixed 500; }
+    default-window-height { fixed 350; }
 }

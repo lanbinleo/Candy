@@ -97,3 +97,30 @@ test('行首插入和草稿 Shift+Enter，在手机与桌面都能保存备注',
 	await expect(detail).toBeVisible();
 	await expect(detail.getByText('先写下想法')).toBeVisible();
 });
+
+test('待同步队列写满时保留速记内容，恢复后允许再次离线创建', async ({ page, context },info) => {
+	const title = '断网后保留 ' + info.project.name;
+	await page.goto('/capture');
+	const input = page.getByTestId('quick-add');
+	await expect(input).toBeFocused();
+	await context.setOffline(true);
+	await page.evaluate(() => {
+		const save = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (k,v) {
+			if (k === 'candy-queue') throw new DOMException('Full', 'QuotaExceededError');
+			return save.call(this,k,v);
+		};
+	});
+	await input.fill(title);
+	await input.press('Enter');
+	await expect(input).toHaveValue(title);
+	await expect(page.getByText('未创建任务', {exact:false})).toBeVisible();
+	await expect(page.getByText(title,{exact:true})).toHaveCount(0);
+	await context.setOffline(false);
+	await page.reload();
+	await expect(input).toHaveValue(title);
+	await context.setOffline(true);
+	await input.press('Enter');
+	await expect(page.getByText(title,{exact:true})).toBeVisible();
+	await context.setOffline(false);
+});

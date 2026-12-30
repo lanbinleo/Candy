@@ -19,8 +19,9 @@ function load<T>(key: string, d: T): T {
 function save(key: string, v: unknown) {
 	try {
 		localStorage.setItem(key, JSON.stringify(v));
+		return true;
 	} catch {
-		// 配额满只是少了缓存，不影响内存里的状态
+		return false;
 	}
 }
 
@@ -46,6 +47,7 @@ class Store {
 	private again = false;
 	private inFlight?: Promise<void>;
 	private inited = false;
+	private lastPull = -Infinity;
 
 	pending = $derived(this.queue.length);
 
@@ -58,6 +60,13 @@ class Store {
 		// 旧语音草稿清空日期时可能保存空串，服务端要求显式传 null。
 		for (const change of this.queue) {
 			if (change.fields.due_date === '') change.fields.due_date = null;
+			// The queue may be newer than the cache after a full disk or a crash.
+			const { id, fields, updated_at } = change;
+			const previous: Task | undefined = this.tasks[id];
+			if (previous || (fields.title && fields.created_at)) {
+				const base = previous ?? { note:null, source_ref:null, completed_at:null, deleted_at:null, rev:0 };
+				this.tasks[id] = { ...base, ...fields, id, updated_at } as Task;
+			}
 		}
 		this.rev = load<number>(K_REV, 0);
 		this.ready = true;
@@ -87,7 +96,7 @@ class Store {
 		window.addEventListener('storage', onChange);
 		const onOffline = () => (this.online = false);
 		const onVisible = () => {
-			if (document.visibilityState === 'visible') kick();
+			if (document.visibilityState === 'visible') this.refresh();
 		};
 		window.addEventListener('online', onOnline);
 		window.addEventListener('offline', onOffline);
@@ -114,9 +123,9 @@ class Store {
 	}
 
 	private persist() {
-		save(K_TASKS, this.tasks);
+		// Do not advance the cached revision without the corresponding tasks.
 		save(K_QUEUE, this.queue);
-		save(K_REV, this.rev);
+		if (save(K_TASKS, this.tasks)) save(K_REV, this.rev);
 	}
 
 	/** 本地改动：立即生效 + 入队（同一任务合并，字段取最新） + 触发同步 */
@@ -176,7 +185,7 @@ class Store {
 
 	// —— 写操作 ——
 	/** 新建任务；顶层会识别标题里的 T1~T4 前缀。返回新任务 id */
-	add(title: string, parentId: string | null = null, opts: { after?: string | null; before?: string; due_date?: string | null; due_time?: string | null; tier?: number | null; note?: string; delayed?: boolean } = {}): string | null {
+	add(title: string, parentId: string | null = null, opts: { after?: string | null; before?: string; due_date?: string | null; due_time?: string | null; tier?: number | null; note?: string; delayed?: boolean; requireQueue?: boolean } = {}): string | null {
 		let t = title.trim();
 		if (!t) return null;
 		let tier = opts.tier ?? null;
@@ -195,7 +204,16 @@ class Store {
 		if (opts.note || opts.due_time || opts.delayed) this.enqueue(id, {
 			note:opts.note || null, due_time:opts.due_time ?? null, ...(opts.delayed ? {status:'delayed' as const} : {})
 		});
-		this.flush();
+		if (opts.requireQueue) {
+			if (!save(K_QUEUE, this.queue)) {
+				this.queue = this.queue.filter(change => change.id !== id);
+				delete this.tasks[id];
+				return null;
+			}
+			// The queue contains everything needed to recreate this new item.
+			// Defer serializing the entire cache until the server acknowledges it.
+			void this.sync();
+		} else this.flush();
 		return id;
 	}
 
@@ -321,6 +339,12 @@ class Store {
 	}
 
 	// —— 同步 ——
+	/** Wayland may emit both a show and a visibility event for one keypress. */
+	refresh() {
+		this.clock = clockAt(new Date(), this.timeZone);
+		if (!this.inFlight && (this.pending || performance.now() - this.lastPull > 750)) void this.sync();
+	}
+
 	/** 推送队列并拉增量；并发调用会合并成紧接着的下一轮 */
 	sync(): Promise<void> {
 		if (this.inFlight) {
@@ -336,6 +360,7 @@ class Store {
 		try {
 			do {
 				this.again = false;
+				this.lastPull = performance.now();
 				const sent = this.queue.slice(0, 500).map((q) => ({ ...q, fields: { ...q.fields } }));
 				const res = sent.length ? await api.push(this.rev, sent) : await api.pull(this.rev);
 				// 已发出的改动出队；发送期间新产生的改动（同一任务 updated_at 更新）保留
@@ -343,9 +368,11 @@ class Store {
 					const s = sent.find((x) => x.id === q.id);
 					return !(s && s.updated_at === q.updated_at);
 				});
-				this.merge(res.tasks);
-				this.rev = Math.max(this.rev, res.rev);
-				this.persist();
+				if (sent.length || res.tasks.length || res.rev > this.rev) {
+					this.merge(res.tasks);
+					this.rev = Math.max(this.rev, res.rev);
+					this.persist();
+				}
 				this.online = true;
 				this.error = '';
 			} while (this.again || this.queue.length);

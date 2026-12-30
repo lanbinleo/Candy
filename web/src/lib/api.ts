@@ -55,7 +55,9 @@ export class ApiError extends Error {
 
 export async function req<T>(method: string, path: string, body?: unknown, expected?: string, signal?: AbortSignal): Promise<T> {
 	const contentType = body instanceof Blob ? body.type : 'application/json';
-	const res = await fetch('/api' + path, {
+	// The native Linux app supplies an origin-scoped HTTP client. The web app uses same-origin fetch.
+	const transport = (window as Window & { candy?: { request?: (path: string, init: RequestInit) => Promise<Response> } }).candy?.request ?? fetch;
+	const res = await transport('/api' + path, {
 		method, signal,
 		credentials: 'same-origin',
 		headers: { ...(body === undefined ? {} : { 'Content-Type': contentType }), ...(expected ? { 'If-Match':expected } : {}) },
