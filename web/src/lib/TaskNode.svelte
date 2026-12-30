@@ -1,3 +1,10 @@
+<script module lang="ts">
+	const month = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short' });
+	function shortDueDate(date: string) {
+		return month.format(new Date(date)) + '. ' + Number(date.slice(-2));
+	}
+</script>
+
 <script lang="ts">
 	import { openTask } from '#lib/task-sheet.ts';
 	// 递归任务行：层数不限；顶层打勾 = 整块进糖果罐（带撤销），子项打勾只勾自己
@@ -18,12 +25,15 @@
 	} = $props();
 
 	const t = $derived(store.tasks[id]);
-	const kids = $derived(store.children(id).filter((k) => !completed || completed.has(k.id)));
+	const children = $derived(store.children(id));
+	const kids = $derived(completed ? children.filter(k => completed.has(k.id)) : children);
+	const total = $derived(children.filter(k => k.status !== 'cancelled').length);
+	const finished = $derived(children.filter(k => k.status === 'done').length);
 	const isTop = $derived(t?.parent_id == null);
 	const done = $derived(t?.status === 'done');
 	const dueState = $derived(!t?.due_date ? '' : (t.status === 'done' || t.status === 'cancelled') ? 'completed' : t.due_date < today ? 'overdue' : t.due_date === today ? 'today' : 'future');
-	const dueLabel = $derived(t?.due_date ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', month: 'numeric', day: 'numeric' }).format(new Date(t.due_date+'T12:00:00Z')) : '');
-	const allKidsDone = $derived(kids.length > 0 && kids.every((k) => k.status === 'done' || k.status === 'cancelled'));
+	const dueLabel = $derived(t?.due_date ? shortDueDate(t.due_date) : '');
+	const allKidsDone = $derived(children.length > 0 && finished === total);
 	let completedHidden = $state(true);
 	const hidden = $derived(kids.length > 0 && (completed ? completedHidden : kidsHidden(id)));
 
@@ -99,9 +109,24 @@
 				<input data-tid={id} data-testid="title" value={t.title} onkeydown={onkey} onchange={commit} />
 			{/if}
 		</div>
-		{#if isTop && t.tier}<span class="tier">T{t.tier}</span>{/if}
-		{#if t.due_date}<span class="due" class:overdue={dueState === 'overdue'} class:due-today={dueState === 'today'} title={dueState === 'overdue' ? '已过期' : '截止日期'}>{dueLabel}</span>{/if}
-		{#if hidden}<span class="count" title="{kids.length} 个子项已收起">{kids.length}</span>{/if}
+		{#if (isTop && t.tier) || t.due_date || total || t.status === 'cancelled'}
+			<div class="meta">
+				{#if isTop && t.tier}<span class="tier">T{t.tier}</span>{/if}
+				{#if t.status === 'cancelled'}<span>已取消</span>{/if}
+				{#if t.due_date}
+					<span class="due" class:overdue={dueState === 'overdue'} class:due-today={dueState === 'today'} title={dueState === 'overdue' ? '已过期' : '截止日期'}>
+						<svg aria-hidden="true" viewBox="0 0 16 16"><rect x="2" y="3.5" width="12" height="11" rx="2"/><path d="M5 2v3m6-3v3M2 7h12"/></svg>
+						<time datetime={t.due_date} aria-label="截止日期 {t.due_date}">{dueLabel}</time>
+					</span>
+				{/if}
+				{#if total}
+					<span class="count" class:complete={allKidsDone} title="已完成 {finished} 个子任务，共 {total} 个（不含已取消）" role="img" aria-label="子任务已完成 {finished} 项，共 {total} 项">
+						<svg aria-hidden="true" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="3"/><path d="m5 8 2 2 4-4"/></svg>
+						{finished}/{total}
+					</span>
+				{/if}
+			</div>
+		{/if}
 		{#if !completed}
 			<button class="icon-btn add" data-testid="add-sub" onclick={() => addChild(false)} aria-label="添加子任务">
 				<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
@@ -158,7 +183,9 @@
 	.fold-btn:hover, .fold-btn:focus-visible { color: var(--tier-ink, var(--ink)); }
 	.fold-btn svg { transition: transform .18s; }
 	.fold-btn svg.down { transform: rotate(90deg); }
-	.count { font-size: 11px; color: var(--muted); background: var(--soft); border-radius: 999px; padding: 2px 7px; flex: none; font-variant-numeric: tabular-nums; }
+	.meta, .due, .count { display: flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
+	.meta { gap: 10px; font-size: 12px; color: color-mix(in srgb, var(--ink) 40%, var(--muted)); font-variant-numeric: tabular-nums; }
+	.meta svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 	@media (max-width: 899px) {
 		.row { min-height: 44px; }
 		.add { display: none; }
@@ -180,9 +207,9 @@
 	.completed-title { padding: 6px 2px; overflow-wrap: anywhere; }
 	.done input { color: var(--muted); text-decoration: line-through; }
 	.tier { font-size: 10px; font-weight: 600; line-height: 1; padding: 4px 7px; border-radius: 999px; flex: none; background: var(--tier-accent); color: var(--tier-ink); }
-	.due { flex: none; border-radius: 999px; padding: 3px 7px; font-size: 11px; line-height: 1.2; color: var(--muted); background: var(--soft); font-variant-numeric: tabular-nums; }
-	.due.due-today { color: var(--pink-ink); background: var(--pink-soft); }
-	.due.overdue { color: var(--danger); background: var(--red-soft); }
+	.count.complete { color: var(--green-ink); }
+	.due.due-today { color: var(--pink-ink); }
+	.due.overdue { color: var(--danger); }
 	.flag { color: var(--pink-ink); font-weight: 700; font-size: 14px; flex: none; }
 	.add, .open { background: transparent; opacity: 0; width: 32px; height: 32px; }
 	.grip { display: grid; place-items: center; flex: none; width: 28px; height: 44px; padding: 0; color: var(--muted); cursor: grab; touch-action: none; user-select: none; opacity: .45; }
@@ -196,6 +223,11 @@
 		.open { width: 26px; }
 		.grip { width: 36px; }
 		input { font-size: 16px; }
+	}
+	@media (max-width: 540px) {
+		.row:has(.due, .count) { flex-wrap: wrap; row-gap: 0; padding-bottom: 9px; }
+		.capsule:has(.due, .count) { border-radius: var(--r-md); }
+		.row:has(.due, .count) .meta { order: 1; width: 100%; padding-left: calc(var(--task-fold) + var(--task-check) + 2 * var(--task-gap)); margin-top: -4px; }
 	}
 	.hint { font-size: 13px; color: var(--muted); margin: 0 0 4px calc(var(--level-indent) + var(--lead)); }
 	.hint button { color: var(--pink-ink); font-weight: 500; text-decoration: underline; }

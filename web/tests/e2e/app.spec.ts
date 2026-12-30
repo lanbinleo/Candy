@@ -117,8 +117,7 @@ test('新建任务后立刻出现在清单', async ({ page }) => {
 
 test('月历选日可创建截止任务，详情可清除日期并在清单显示到期提示', async ({ page }) => {
 	const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-	const next = new Date(today + 'T12:00:00Z'); next.setUTCDate(next.getUTCDate() + 1);
-	const due = next.toISOString().slice(0, 10);
+	const due = today.slice(0, 8) + '15';
 	const title = uniq('月历截止任务');
 	await page.getByRole('button', { name: '月历', exact: true }).click();
 	await page.locator(`[data-calendar-day="${due}"]`).click();
@@ -149,8 +148,7 @@ test('月历选日可创建截止任务，详情可清除日期并在清单显�
 
 test('月历拖动只改被拖任务的截止日', async ({ page }) => {
 	const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-	const date = (offset: number) => { const d = new Date(today + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + offset); return d.toISOString().slice(0, 10); };
-	const firstDate = date(1), targetDate = date(3);
+	const firstDate = today.slice(0, 8) + '10', targetDate = today.slice(0, 8) + '12';
 	const first = uniq('拖动截止任务'), other = uniq('保留原日期任务');
 	await page.getByRole('button', { name: '月历', exact: true }).click();
 	await page.locator(`[data-calendar-day="${firstDate}"]`).click();
@@ -182,6 +180,75 @@ test('月历拖动只改被拖任务的截止日', async ({ page }) => {
 	expect((await findTask(page, other))?.due_date).toBe(targetDate);
 	await expect(page.locator(`[data-calendar-day="${targetDate}"]`)).toHaveAttribute('aria-pressed', 'true');
 	await expect(page.locator('[data-due-task]').filter({ hasText: first })).toBeVisible();
+});
+
+test('跨年切换周历、双周历和月历保留选中日，翻页同步更新截止日期', async ({ page }) => {
+	await page.clock.setFixedTime(new Date('2026-12-29T04:00:00Z'));
+	await page.reload();
+	const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+	const days = page.locator('[data-calendar-day]');
+	const selected = page.locator('[data-calendar-day][aria-pressed=true]');
+	await click('周历');
+	await expect(days).toHaveCount(7);
+	await expect(days.first()).toHaveAttribute('data-calendar-day', '2026-12-28');
+	await click('下周');
+	await expect(selected).toHaveAttribute('data-calendar-day', '2027-01-05');
+	await click('上周');
+	await click('双周历');
+	await expect(days).toHaveCount(14);
+	const target = page.locator('[data-calendar-day="2027-01-05"]');
+	await target.click();
+	await expect(days.first()).toHaveAttribute('data-calendar-day', '2026-12-28');
+	await expect(page.getByTestId('quick-add')).toHaveAttribute('placeholder', '添加1月5日截止的待办…');
+	await expect(page.locator('.agenda h2')).toHaveText('2027年1月5日');
+	await click('下两周');
+	await expect(selected).toHaveAttribute('data-calendar-day', '2027-01-19');
+	await click('上两周');
+	await expect(target).toHaveAttribute('aria-pressed', 'true');
+	const title = uniq('跨年复习');
+	const before = await target.locator('.load i').count();
+	await page.getByTestId('quick-add').fill(title);
+	await page.getByTestId('quick-add').press('Enter');
+	await expect.poll(async () => (await findTask(page, title))?.due_date).toBe('2027-01-05');
+	await expect(target.locator('.load i')).toHaveCount(Math.min(before + 1, 5));
+	await expect(target).toHaveText('5');
+	await click('月历');
+	await expect(target).toHaveAttribute('aria-pressed', 'true');
+	await page.locator('[data-calendar-day="2027-01-31"]').click();
+	await click('下个月');
+	await expect(selected).toHaveAttribute('data-calendar-day', '2027-02-28');
+	await expect(days).toHaveCount(28);
+	await click('今天');
+	await expect(selected).toHaveAttribute('data-calendar-day', '2026-12-29');
+	await expect(days).toHaveCount(35);
+});
+
+test('任务行用英文日期区分截止日，收起或展开均显示直属子项完成进度', async ({ page }) => {
+	const parent = uniq('期末考试复习'), first = uniq('整理笔记'), second = uniq('做题');
+	await quickAdd(page, parent);
+	const row = await rowOf(page, parent);
+	await row.getByTestId('open-detail').click();
+	const sheet = page.getByRole('dialog');
+	await sheet.getByLabel('截止日期').fill('2027-01-05');
+	await sheet.getByRole('button', { name: '关闭' }).click();
+	await expect(row.locator('time')).toHaveText('Jan. 5');
+	await addSub(page, parent, first);
+	await addSub(page, parent, second);
+	const progress = row.locator('.count');
+	await expect(progress).toHaveText('0/2');
+	const child = await rowOf(page, first);
+	await child.getByTestId('check').click();
+	await expect(progress).toHaveText('1/2');
+	await row.getByTestId('fold').click();
+	await expect(progress).toHaveText('1/2');
+	await row.getByTestId('fold').click();
+	await (await rowOf(page, second)).getByTestId('open-detail').click();
+	await sheet.getByRole('button', { name: '已取消', exact: true }).click();
+	await sheet.getByRole('button', { name: '关闭' }).click();
+	await expect(progress).toHaveText('1/1');
+	await expect(await rowOf(page, second)).toContainText('已取消');
+	await child.getByTestId('check').click();
+	await expect(progress).toHaveText('0/1');
 });
 
 test('T2 开头会被识别成 Tier，并从标题里剥掉', async ({ page }) => {

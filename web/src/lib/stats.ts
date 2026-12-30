@@ -8,14 +8,14 @@ export function dayFormatter(timeZone: string) {
 }
 export const dayOf = dayFormatter('Asia/Shanghai');
 
-const addDays = (day: string, n: number) => {
+export const addDays = (day: string, n: number) => {
 	const d = new Date(day + 'T00:00:00Z');
 	d.setUTCDate(d.getUTCDate() + n);
 	return d.toISOString().slice(0, 10);
 };
 
 /** 周一为一周起点 */
-const weekStart = (day: string) => addDays(day, -(((new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7)));
+export const weekStart = (day: string) => addDays(day, -(((new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7)));
 
 export function statsFrom(all: Task[], now: Date | string = new Date(), formatDay = dayOf): Stats {
 	const rows = all

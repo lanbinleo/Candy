@@ -1,6 +1,6 @@
 <script lang="ts">
 	import TaskNode from '#lib/TaskNode.svelte';
-	import TodoCalendar from '#lib/TodoCalendar.svelte';
+	import TodoCalendar, { type CalendarView } from '#lib/TodoCalendar.svelte';
 	import VoiceInput from '#lib/VoiceInput.svelte';
 	import type { Task } from '#lib/api.ts';
 	import { store } from '#lib/store.svelte.ts';
@@ -10,9 +10,20 @@
 	let showDelayed = $state(false);
 	let showToday = $state(true);
 	const day = $derived(store.today);
-	let showCalendar = $state(false);
+	const views = [
+		['list', '清单'], ['week', '周历'], ['fortnight', '双周历'], ['month', '月历']
+	] as const;
+	let view = $state<'list' | CalendarView>('list');
 	let selectedDate = $state('');
 	const calendarSelected = $derived(selectedDate || day);
+	const dateFormat = new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', month: 'long', day: 'numeric' });
+	const entryDate = $derived(calendarSelected === day ? '今天' : dateFormat.format(new Date(calendarSelected)));
+	const placeholder = $derived(view === 'list' ? '记一件事…' : `添加${entryDate}截止的待办…`);
+
+	function switchView(next: typeof view) {
+		if (view === 'list') selectedDate = '';
+		view = next;
+	}
 
 	const tiers = [1, 2, 3, 4, null];
 	const active = $derived(store.roots(false));
@@ -27,7 +38,7 @@
 	);
 
 	function add() {
-		if (store.add(text, null, showCalendar ? { due_date: calendarSelected } : {})) text = '';
+		if (store.add(text, null, view !== 'list' ? { due_date: calendarSelected } : {})) text = '';
 	}
 
 </script>
@@ -35,12 +46,9 @@
 <div class="stack page">
 	<header class="head">
 		<h1 class="h1">待办</h1>
-		<span class="label date">{new Date(day + 'T12:00:00Z').toLocaleDateString('zh-CN', { timeZone: 'UTC', month: 'numeric', day: 'numeric', weekday: 'short' })}</span>
+		<span class="label date">{new Date(day + 'T12:00:00Z').toLocaleDateString('zh-CN', { timeZone: 'UTC', month: 'long', day: 'numeric', weekday: 'short' })}</span>
 		<span class="spacer"></span>
-		{#if showCalendar}
-			<button class="filter-chip view-toggle" aria-pressed="true" onclick={() => showCalendar = false}>清单</button>
-		{:else}
-			<button class="filter-chip view-toggle" aria-pressed="false" onclick={() => { showCalendar = true; selectedDate = ''; }}>月历</button>
+		{#if view === 'list'}
 			<button class="icon-btn fold" data-testid="toggle-kids" onclick={toggleKids} aria-label={ui.hideKids ? '展开所有子项' : '收起所有子项'} title={ui.hideKids ? '展开所有子项' : '收起所有子项'}>
 				<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 					{#if ui.hideKids}<path d="M4 6h16" /><path d="M7 12h10" /><path d="M10 18h4" />
@@ -48,26 +56,32 @@
 				</svg>
 			</button>
 		{/if}
+		<div class="seg views" role="group" aria-label="待办视图">
+			{#each views as [key, label]}
+				<button aria-pressed={view === key} onclick={() => switchView(key)}>{label}</button>
+			{/each}
+		</div>
 	</header>
 
 	<div class="quick-entry">
-		<input data-testid="quick-add" placeholder="记一件事…" bind:value={text} onkeydown={(e) => e.key === 'Enter' && !e.isComposing && add()} />
-		{#if showCalendar}<span class="add-due">截止 {calendarSelected}</span>{/if}
-		<VoiceInput defaultDueDate={showCalendar ? calendarSelected : null} />
+		<input data-testid="quick-add" {placeholder} aria-label={placeholder} bind:value={text} onkeydown={(e) => e.key === 'Enter' && !e.isComposing && add()} />
+		<VoiceInput defaultDueDate={view !== 'list' ? calendarSelected : null} />
 		<button class="submit" data-testid="quick-submit" disabled={!text.trim()} onclick={add} aria-label="添加">
 			<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
 		</button>
 	</div>
 
-	{#if !showCalendar && (store.dueToday || store.overdue)}
+	{#if view === 'list' && (store.dueToday || store.overdue)}
 		<div class="due-reminder notice" role="status">
 			<span>{#if store.overdue}已过期 {store.overdue} 项{/if}{#if store.overdue && store.dueToday} · {/if}{#if store.dueToday}今天截止 {store.dueToday} 项{/if}</span>
-			<button class="reminder-link" onclick={() => { showCalendar = true; selectedDate = ''; }}>查看月历</button>
+			<button class="reminder-link" onclick={() => switchView('week')}>查看周历</button>
 		</div>
 	{/if}
 
-	{#if showCalendar}
-		<TodoCalendar tasks={store.dueTasks} today={day} bind:selected={() => calendarSelected, date => selectedDate = date} />
+	{#if view !== 'list'}
+		{#key view}
+			<TodoCalendar {view} tasks={store.dueTasks} today={day} bind:selected={() => calendarSelected, date => selectedDate = date} />
+		{/key}
 	{:else}
 		{#if !active.length && !delayed.length && !today.length}
 			<div class="card empty">
@@ -130,8 +144,15 @@
 	.head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 0; }
 	.head .date { margin-top: 4px; }
 	.head .fold { width: 36px; height: 36px; background: transparent; }
-	.view-toggle { min-height: 36px; padding-inline: 12px; }
-	.add-due { flex: none; color: var(--pink-ink); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+	.views button { white-space: nowrap; }
+	@media (max-width: 540px) {
+		.head { gap: 4px; }
+		.head .date { display: none; }
+		.views button { padding-inline: 10px; font-size: 13px; }
+	}
+	@media (max-width: 360px) {
+		.views button { padding-inline: 7px; }
+	}
 	.due-reminder { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: var(--r-sm); background: var(--pink-soft); color: var(--pink-ink); font-size: 13px; }
 	.reminder-link { flex: none; min-height: 36px; padding-inline: 4px; text-decoration: underline; text-underline-offset: 3px; }
 	.empty { text-align: center; padding: 28px 12px; }
