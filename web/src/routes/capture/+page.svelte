@@ -55,7 +55,7 @@
 		}
 	});
 	const rows = $derived.by(() => {
-		const out: { task: Task; depth: number; children: boolean }[] = [];
+		const out: { task: Task; depth: number; children: boolean; startsTier?: boolean }[] = [];
 		const list = new Map<string, Task[]>();
 		for (const task of store.live) {
 			if (!task.parent_id || task.status === 'cancelled') continue;
@@ -65,9 +65,9 @@
 		}
 		const activeBranch = (task: Task): boolean =>
 			task.status !== 'done' || !!list.get(task.id)?.some(activeBranch);
-		const add = (task: Task, depth: number) => {
+		const add = (task: Task, depth: number, startsTier = false) => {
 			const kids = (list.get(task.id) ?? []).filter(activeBranch);
-			out.push({ task, depth, children: kids.length > 0 });
+			out.push({ task, depth, children: kids.length > 0, startsTier });
 			if (expanded[task.id]) for (const k of kids.sort((a, b) => a.pos - b.pos)) add(k, depth + 1);
 		};
 		if (searching && query.trim()) {
@@ -76,8 +76,13 @@
 				if ((task.title + ' ' + (task.note ?? '')).toLowerCase().includes(needle))
 					out.push({ task, depth: 0, children: false });
 		} else {
-			for (const root of roots)
-				if (prefs.scope === '全部' || (root.tier ?? 5) <= (prefs.scope === 'T1' ? 1 : 2)) add(root, 0);
+			// 只比较相邻的可见顶层任务，展开的子项不改变分组。
+			let previous: Task | undefined;
+			for (const root of roots) {
+				if (prefs.scope !== '全部' && (root.tier ?? 5) > (prefs.scope === 'T1' ? 1 : 2)) continue;
+				add(root, 0, !previous || previous.tier !== root.tier);
+				previous = root;
+			}
 		}
 		return out;
 	});
@@ -290,8 +295,8 @@
 				<input type="search" placeholder="搜索标题和备注…" bind:this={searchInput} bind:value={query} />
 			{/if}
 			<div class="results">
-				{#each rows as { task, depth, children }, i (task.id)}
-					{#if depth === 0 && (!searching || !query) && (i === 0 || rows[i - 1]?.task.tier !== task.tier)}
+				{#each rows as { task, depth, children, startsTier }, i (task.id)}
+					{#if startsTier}
 						<div class="tier">{task.tier ? 'T' + task.tier : '未分级'}</div>
 					{/if}
 					<div class="row" style:padding-left={Math.min(depth, 6) * 18 + 'px'}>

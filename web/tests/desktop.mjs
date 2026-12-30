@@ -310,6 +310,21 @@ try {
 	if (process.env.CANDY_CHROMIUM_BIN) {
 		await checkWeb();
 		console.log('Chromium mobile and desktop checks OK');
+		// checkWeb added a child to the first of two T1 tasks.
+		await launch();
+		await until(`document.querySelector('.results .row .expand:enabled')`);
+		const headings = () => evaluate(`Array.from(document.querySelectorAll('.results .tier'), el => el.textContent)`);
+		const expected = ['T1', 'T2', '未分级'];
+		expect(await headings()).toEqual(expected);
+		await click('.results .row .expand:enabled');
+		await until(`document.querySelector('.results').innerText.includes('准备演示材料')`);
+		await screenshot('expanded');
+		expect(await headings()).toEqual(expected);
+		await click('.results .row .expand:enabled');
+		await until(`!document.querySelector('.results').innerText.includes('准备演示材料')`);
+		expect(await headings()).toEqual(expected);
+		console.log('Tier headings stable across expand and collapse');
+		await close();
 	}
 } catch (error) {
 	if (session) {
