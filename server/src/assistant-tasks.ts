@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { enabled } from './assistant-access.ts';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { badRequest, notFound } from './lib/errors.ts';
@@ -6,7 +7,7 @@ import { applyChange, fieldsSchema, getTask, idSchema, nextPos, parseTitle, STAT
 
 // 工具定义和实际校验共用同一组字段。服务器维护的来源、同步游标和时间戳不开放给模型。
 const title = z.string().trim().min(1).max(500);
-const editable = fieldsSchema.pick({parent_id:true,pos:true,title:true,tier:true,flag:true,note:true,status:true,due_date:true});
+const editable = fieldsSchema.pick({parent_id:true,pos:true,title:true,tier:true,flag:true,note:true,status:true,due_date:true,due_time:true,planned_date:true,remind_at:true});
 const child = z.union([title,z.strictObject({title,subtasks:z.array(title).max(60).optional()})]);
 const create = editable.omit({status:true}).extend({title,subtasks:z.array(child).max(60).optional()});
 const update = editable.extend({id:idSchema});
@@ -25,8 +26,8 @@ function tool(name:string,description:string,schema:z.ZodObject) {
 export const taskTools = [
 	tool('list_tasks','查询任务，每页最多 300 项。offset 翻页。parent_id 指定直接父项，null 表示顶层。搜索标题或备注。指定状态时也可查已完成或已取消项。',list),
 	tool('get_task','按 ID 查看任务、完整父级路径和直接子项，包含已完成项。可逐层查询任意深度。',lookup),
-	tool('create_task','新增任务，可选 due_date（截止日期 YYYY-MM-DD）。parent_id 可为任意已有任务或子任务的 ID。subtasks 中每项是标题或含 title、subtasks（孙项标题数组）的对象。',create),
-	tool('update_task','按 ID 仅修改指定字段。due_date 为可选截止日期 YYYY-MM-DD，设为 null 可清除。parent_id 改父项，null 提到顶层。pos 为同级排序值，flag 为 important 或 star。可将备注、标记、优先级设为 null 清除。',update),
+	tool('create_task','新增任务，可选 due_date 截止日、due_time 截止时刻和 planned_date 安排日期。parent_id 可为任意已有任务或子任务的 ID。subtasks 中每项是标题或含 title、subtasks（孙项标题数组）的对象。',create),
+	tool('update_task','按 ID 仅修改指定字段。due_date 截止日、due_time 截止时刻和 planned_date 安排日期可设为 null 清除。parent_id 改父项，null 提到顶层。pos 为同级排序值，flag 为 important 或 star。可将备注、标记、优先级设为 null 清除。',update),
 	tool('delete_task','软删除指定任务及其整棵子树。',lookup)
 ];
 
@@ -50,6 +51,12 @@ export function taskPath(db: DatabaseSync, id:string) {
 	return path.reverse();
 }
 
+function visibleTask(row:TaskRow,reminders:boolean) {
+	const task = toTask(row);
+	if (!reminders) return {...task,remind_at:null};
+	return task;
+}
+
 export function taskRows(db: DatabaseSync, raw:unknown) {
 	const args=list.parse(raw);
 	const where=['deleted_at IS NULL'];
@@ -65,17 +72,19 @@ export function taskRows(db: DatabaseSync, raw:unknown) {
 	}
 	const rows=db.prepare(`SELECT * FROM task WHERE ${where.join(' AND ')}
 		ORDER BY COALESCE(tier,9),pos,id LIMIT 300 OFFSET ?`).all(...params,args.offset??0);
-	return (rows as unknown as TaskRow[]).map(toTask);
+	const reminders=enabled(db,'reminders');
+	return (rows as unknown as TaskRow[]).map(row=>visibleTask(row,reminders));
 }
 
 export function taskDetails(db: DatabaseSync, args:unknown) {
 	const {id}=lookup.parse(args);
-	return {task:toTask(active(db,id)),path:taskPath(db,id),children:taskRows(db,{parent_id:id,include_done:true})};
+	return {task:visibleTask(active(db,id),enabled(db,'reminders')),path:taskPath(db,id),children:taskRows(db,{parent_id:id,include_done:true})};
 }
 
 export function validateTask(db: DatabaseSync, name:string, args:unknown) {
 	if (name==='create_task') {
 		const data=create.parse(args);
+		if (data.due_time && !data.due_date) throw badRequest('指定截止时刻时需要截止日期');
 		if (data.parent_id) active(db,data.parent_id);
 		const count=(data.subtasks??[]).reduce((n,t)=>n+1+(typeof t==='string'?0:t.subtasks?.length??0),0);
 		if (count>60) throw badRequest('一次最多新增 60 个子孙任务，请拆分操作');
@@ -85,6 +94,7 @@ export function validateTask(db: DatabaseSync, name:string, args:unknown) {
 	const data=name==='update_task'?update.parse(args):lookup.parse(args);
 	const row=active(db,data.id);
 	if (name==='update_task') {
+		if ('due_time' in data && data.due_time && !('due_date' in data ? data.due_date : row.due_date)) throw badRequest('指定截止时刻时需要截止日期');
 		if (Object.keys(data).length===1) throw badRequest('请指定要修改的任务字段');
 		if ('parent_id' in data && typeof data.parent_id==='string' && taskPath(db,data.parent_id).some(t=>t.id===data.id))
 			throw badRequest('不能移到自己或后代任务下');
@@ -125,5 +135,5 @@ export function updateTask(db: DatabaseSync, args:Record<string,any>) {
 	applyChange(db,{id,updated_at,fields:{
 		...fields,...(fields.status!==undefined && fields.status!==row.status ? {completed_at:fields.status==='done'?updated_at:null} : {})
 	}});
-	return {updated:id,task:toTask(active(db,id))};
+	return {updated:id,task:visibleTask(active(db,id),enabled(db,'reminders'))};
 }

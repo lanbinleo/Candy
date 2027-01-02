@@ -93,3 +93,22 @@ it('拒绝超出范围的参数、未开放的操作和空转写，隐藏上游�
 	expect(response.status).toBe(503);
 	expect(await response.text()).not.toContain('private details');
 });
+
+it('returns distinct dates and minute-level times for a voice draft, rejecting times without a deadline', async () => {
+	const schedule = {planned_date:'2030-03-05',due_date:'2030-03-08',due_time:'17:40',remind_at:'2030-03-07T11:00'};
+	const upstream = vi.fn().mockResolvedValueOnce(Response.json({text:'周二准备，周五下午五点四十前汇报，周四十一点提醒我'}))
+		.mockResolvedValueOnce(completion({...task,...schedule}))
+		.mockResolvedValueOnce(Response.json({text:'汇报'})).mockResolvedValueOnce(completion({...task,due_time:'17:40'}));
+	vi.stubGlobal('fetch',upstream);
+	expect(await (await send()).json()).toEqual({task:{...task,...schedule}});
+	expect((await send()).status).toBe(502);
+});
+
+it('does not silently turn recurring voice requests into a single reminder', async () => {
+	const upstream = vi.fn().mockResolvedValueOnce(Response.json({text:'每月十五号提醒我交水费'}));
+	vi.stubGlobal('fetch',upstream);
+	const response=await send();
+	expect(response.status).toBe(422);
+	expect(await response.text()).toContain('重复提醒');
+	expect(upstream).toHaveBeenCalledTimes(1);
+});

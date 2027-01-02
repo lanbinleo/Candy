@@ -99,22 +99,40 @@ CREATE TABLE IF NOT EXISTS assistant_settings (
 export function openDb(path: string): DatabaseSync {
 	if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
 	const db = new DatabaseSync(path);
-	db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
-	db.exec(SCHEMA);
-	if (!db.prepare("SELECT 1 FROM pragma_table_info('assistant_settings') WHERE name='auto_execute'").get()) {
-		db.exec('ALTER TABLE assistant_settings ADD COLUMN auto_execute INTEGER NOT NULL DEFAULT 0');
+	try {
+		db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+		// Snapshot the original single-account file before the first migration, including its WAL.
+		if (path !== ':memory:' && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task'").get()
+			&& !db.prepare("SELECT 1 FROM pragma_table_info('session') WHERE name='account_id'").get()) {
+			db.prepare('VACUUM INTO ?').run(path + '.pre-accounts-' + Date.now());
+		}
+		tx(db, () => {
+			db.exec(SCHEMA);
+			for (const column of ['planned_date','remind_at']) {
+				if (!db.prepare("SELECT 1 FROM pragma_table_info('task') WHERE name=?").get(column))
+					db.exec('ALTER TABLE task ADD COLUMN ' + column + ' TEXT');
+			}
+			if (!db.prepare("SELECT 1 FROM pragma_table_info('session') WHERE name='account_id'").get())
+				db.exec("ALTER TABLE session ADD COLUMN account_id TEXT NOT NULL DEFAULT 'owner'");
+			if (!db.prepare("SELECT 1 FROM pragma_table_info('assistant_settings') WHERE name='auto_execute'").get()) {
+				db.exec('ALTER TABLE assistant_settings ADD COLUMN auto_execute INTEGER NOT NULL DEFAULT 0');
+			}
+			if (!db.prepare("SELECT 1 FROM pragma_table_info('task') WHERE name='due_date'").get()) {
+				db.exec('ALTER TABLE task ADD COLUMN due_date TEXT');
+			}
+			if (!db.prepare("SELECT 1 FROM pragma_table_info('task') WHERE name='due_time'").get()) {
+				db.exec('ALTER TABLE task ADD COLUMN due_time TEXT');
+			}
+			db.exec('CREATE INDEX IF NOT EXISTS idx_task_due_date ON task(due_date)');
+			db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('rev', 0)").run();
+			db.prepare("INSERT OR IGNORE INTO assistant_memory (id,content,version,updated_at) VALUES (1,'',0,?)").run(new Date().toISOString());
+			db.prepare('INSERT OR IGNORE INTO assistant_settings (id) VALUES (1)').run();
+			migrateTime(db);
+		});
+	} catch (error) {
+		db.close();
+		throw error;
 	}
-	if (!db.prepare("SELECT 1 FROM pragma_table_info('task') WHERE name='due_date'").get()) {
-		db.exec('ALTER TABLE task ADD COLUMN due_date TEXT');
-	}
-	if (!db.prepare("SELECT 1 FROM pragma_table_info('task') WHERE name='due_time'").get()) {
-		db.exec('ALTER TABLE task ADD COLUMN due_time TEXT');
-	}
-	db.exec('CREATE INDEX IF NOT EXISTS idx_task_due_date ON task(due_date)');
-	db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('rev', 0)").run();
-	db.prepare("INSERT OR IGNORE INTO assistant_memory (id,content,version,updated_at) VALUES (1,'',0,?)").run(new Date().toISOString());
-	db.prepare('INSERT OR IGNORE INTO assistant_settings (id) VALUES (1)').run();
-	tx(db, () => migrateTime(db));
 	return db;
 }
 

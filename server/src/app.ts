@@ -5,23 +5,13 @@ import { join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { bodyLimit } from 'hono/body-limit';
-import { z } from 'zod';
-import {
-	assertNotLocked,
-	authMiddleware,
-	clientIp,
-	createSession,
-	destroySession,
-	noteFail,
-	noteSuccess,
-	sessionCookie,
-	verifyPassword,
-	COOKIE
-} from './auth.ts';
+import type { AuthEnv } from './auth.ts';
+import { accounts } from './accounts.ts';
+import { pushRoutes } from './push.ts';
 import { DEEPSEEK_API_KEY, PUBLIC_DIR, TZ_APP } from './config.ts';
 import { MAX_AUDIO_BYTES, voiceRoutes } from './voice.ts';
 import { errorResponse } from './lib/errors.ts';
-import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+
 import { routes } from './routes.ts';
 import { timeRoutes } from './time/routes.ts';
 import { assistantRoutes } from './assistant.ts';
@@ -38,8 +28,8 @@ const CSP = [
 	"frame-ancestors 'none'"
 ].join('; ');
 
-export function createApp(db: DatabaseSync) {
-	const app = new Hono();
+export function createApp(db: DatabaseSync, directory = accounts(db)) {
+	const app = new Hono<AuthEnv>();
 
 	app.onError((err, c) => errorResponse(c, err));
 
@@ -93,40 +83,26 @@ export function createApp(db: DatabaseSync) {
 
 	app.get('/api/health', (c) => c.json({ ok: true, time: new Date().toISOString(), time_zone: TZ_APP }));
 
-	// —— 鉴权
-	app.post('/api/auth/login', async (c) => {
-		const ip = clientIp(c);
-		assertNotLocked(ip);
-		const parsed = z.object({ password: z.string().min(1).max(200) }).safeParse(await c.req.json().catch(() => ({})));
-		if (!parsed.success) return c.json({ error: { code: 'VALIDATION', message: '缺少密码' } }, 400);
-		if (!(await verifyPassword(parsed.data.password))) {
-			noteFail(ip);
-			return c.json({ error: { code: 'BAD_PASSWORD', message: '密码错误' } }, 401);
+	// 子应用的运行中对话、撤销记录等都与一个账号的数据库绑定。
+	app.route('/api', directory.api);
+	const apps = new Map<string,Hono>();
+	app.all('/api/*',c=>{
+		const id=c.var.accountId;
+		let tenant=apps.get(id);
+		if (!tenant) {
+			const own=directory.database(id);
+			tenant=new Hono();
+			tenant.onError((err,ctx)=>errorResponse(ctx,err));
+			tenant.route('/api',routes(own));
+			tenant.route('/api/voice',voiceRoutes(DEEPSEEK_API_KEY,own));
+			tenant.route('/api/time',timeRoutes(own));
+			tenant.route('/api/assistant',assistantRoutes(own));
+			tenant.route('/api/push',pushRoutes(db,own,id));
+			tenant.notFound(ctx=>ctx.json({error:{code:'NOT_FOUND',message:'接口不存在'}},404));
+			apps.set(id,tenant);
 		}
-		noteSuccess(ip);
-		const s = createSession(db, c.req.header('user-agent') ?? null);
-		const { name, value, opts } = sessionCookie(s.token);
-		setCookie(c, name, value, opts);
-		return c.body(null, 204);
+		return tenant.fetch(c.req.raw);
 	});
-
-	app.post('/api/auth/logout', (c) => {
-		const token = getCookie(c, COOKIE);
-		if (token) destroySession(db, token);
-		deleteCookie(c, COOKIE, { path: '/' });
-		return c.body(null, 204);
-	});
-
-	// 其余 /api 全部需要会话
-	app.use('/api/*', authMiddleware(db));
-	app.get('/api/auth/me', (c) => c.body(null, 204));
-
-	app.route('/api', routes(db));
-	app.route('/api/voice', voiceRoutes(DEEPSEEK_API_KEY));
-	app.route('/api/time', timeRoutes(db));
-	app.route('/api/assistant', assistantRoutes(db));
-	// 未命中的 API 路径返回 JSON 404，不要落到静态托管去返回 index.html
-	app.all('/api/*', (c) => c.json({ error: { code: 'NOT_FOUND', message: '接口不存在' } }, 404));
 
 	// —— 静态资源（前端构建产物），未命中的路径回落 index.html
 	const root = resolve(PUBLIC_DIR);

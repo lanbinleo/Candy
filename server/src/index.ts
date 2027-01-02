@@ -4,8 +4,13 @@ import { createApp } from './app.ts';
 import { DB_PATH, HOST, PORT } from './config.ts';
 import { openDb } from './db.ts';
 
+import { accounts } from './accounts.ts';
+import { startPush } from './push.ts';
+
 const db = openDb(DB_PATH);
-const app = createApp(db);
+const directory = accounts(db);
+const app = createApp(db,directory);
+const stopPush = startPush(db,directory.pushUsers);
 
 if (!process.env.CANDY_PASSWORD_HASH) {
 	console.warn('[warn] CANDY_PASSWORD_HASH 未设置，登录会直接失败。用 `pnpm hash-password` 生成。');
@@ -17,6 +22,8 @@ serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) => {
 
 const shutdown = () => {
 	try {
+		stopPush();
+		directory.close();
 		db.close();
 	} catch {}
 	process.exit(0);

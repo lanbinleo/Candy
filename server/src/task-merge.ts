@@ -1,3 +1,4 @@
+import { policy } from './policy.ts';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { tx } from './db.ts';
@@ -6,6 +7,9 @@ import { applyChange, getTask, nextPos, type Change, type TaskRow } from './task
 
 const changed = () => conflict('CHANGED', '任务或关联信息已改变，请刷新后重试');
 const tables = ['time_entry', 'assistant_plan'] as const;
+function accessible(db:DatabaseSync, table:typeof tables[number]) {
+	return policy(db).features.includes(table === 'time_entry' ? 'time' : 'plans');
+}
 type Links = { table: (typeof tables)[number]; id: string }[];
 
 // 只有服务端能同时看到日迹、计划和折叠的子树。先预览，确认后重新核对版本。
@@ -13,6 +17,7 @@ export function taskMerge(db: DatabaseSync) {
 	const undos = new Map<string, () => void>();
 	function moveLinks(links: Links, from: string, to: string) {
 		for (const { table, id } of links) {
+			if (!accessible(db, table)) throw changed();
 			const change =
 				table === 'time_entry'
 					? db
@@ -56,6 +61,8 @@ export function taskMerge(db: DatabaseSync) {
 				!['todo', 'doing', 'delayed'].includes(a.status)
 			)
 				throw changed();
+			if ((a.remind_at || b.remind_at) && !policy(db).features.includes('reminders'))
+				throw badRequest('请先启用提醒再合并带提醒的任务');
 			const previous = db
 				.prepare(
 					`SELECT id FROM task WHERE parent_id IS ? AND tier IS ? AND deleted_at IS NULL
@@ -67,7 +74,12 @@ export function taskMerge(db: DatabaseSync) {
 			const kids = db
 				.prepare('SELECT * FROM task WHERE parent_id=? AND deleted_at IS NULL ORDER BY pos,id')
 				.all(b.id) as unknown as TaskRow[];
-			const links: Links = tables.flatMap((table) =>
+			// Preserve links to source tasks without reading or exposing disabled modules' content.
+			for (const table of tables) {
+				if (!accessible(db,table) && db.prepare('SELECT 1 FROM '+table+' WHERE task_id=? LIMIT 1').get(b.id))
+					throw badRequest('存在暂时无法迁移的关联记录，请先启用相关功能或保留两项');
+			}
+			const links: Links = tables.filter(table => accessible(db,table)).flatMap((table) =>
 				db
 					.prepare(`SELECT id FROM ${table} WHERE task_id=? ORDER BY id`)
 					.all(b.id)
@@ -78,12 +90,15 @@ export function taskMerge(db: DatabaseSync) {
 			if (title.length > 500 || (note?.length ?? 0) > 5000) throw badRequest('合并后标题或备注超长，请先精简');
 			if (
 				b.source_ref ||
+				(a.remind_at && b.remind_at && a.remind_at !== b.remind_at) ||
+				(a.planned_date && b.planned_date && a.planned_date !== b.planned_date) ||
 				(a.flag && b.flag && a.flag !== b.flag) ||
 				(a.due_date && b.due_date && (a.due_date !== b.due_date || a.due_time !== b.due_time))
 			) {
 				throw badRequest('外部来源、截止时间或标记冲突，请先处理，原任务已保留');
 			}
 			const details = [
+				b.remind_at && '提醒 ' + b.remind_at, b.planned_date && '安排 ' + b.planned_date,
 				b.tier && 'T' + b.tier,
 				b.flag === 'star' ? '星标' : b.flag && '重要',
 				b.due_date && [b.due_date, b.due_time].filter(Boolean).join(' '),
@@ -107,7 +122,8 @@ export function taskMerge(db: DatabaseSync) {
 					note,
 					flag: a.flag ?? b.flag,
 					due_date: a.due_date ?? b.due_date,
-					due_time: a.due_time ?? b.due_time
+					due_time: a.due_time ?? b.due_time,
+					remind_at: a.remind_at ?? b.remind_at, planned_date: a.planned_date ?? b.planned_date
 				}),
 				update(b, { deleted_at: new Date().toISOString() }),
 				...kids.map((k, i) => update(k, { parent_id: a.id, pos: pos + i }))
@@ -118,8 +134,8 @@ export function taskMerge(db: DatabaseSync) {
 			undos.set(undo, () => {
 				result.forEach((r, i) => {
 					if (getTask(db, r.id)?.rev !== r.rev) throw changed();
-					const { title, note, flag, due_date, due_time, deleted_at, parent_id, pos } = originals[i];
-					update(r, { title, note, flag, due_date, due_time, deleted_at, parent_id, pos });
+					const { title, note, flag, due_date, due_time, planned_date, remind_at, deleted_at, parent_id, pos } = originals[i];
+					update(r, { title, note, flag, due_date, due_time, planned_date, remind_at, deleted_at, parent_id, pos });
 				});
 				db.prepare('DELETE FROM merged_task WHERE source=?').run(b.id);
 				moveLinks(links, a.id, b.id);

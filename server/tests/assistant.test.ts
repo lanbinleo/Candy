@@ -638,3 +638,225 @@ it('does not execute a truncated model response or accept invalid steering input
 	expect(body).toContain('event: error');
 	expect(db.prepare('SELECT count(*) AS n FROM task').get()?.n).toBe(0);
 });
+
+async function accountPatch(path:string,body:unknown) {
+	const result = await app.request('/api'+path,{method:'PATCH',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(body)});
+	expect(result.ok).toBe(true);
+}
+const simpleProfile = (extra:string[]=[]) => accountPatch('/profile',{simple:true,selected:['ai','voice','reminders',...extra],defaultTime:'08:35'});
+
+it('keeps task day, deadline minute, and explicit reminder independent in both create and update',async()=>{
+	await simpleProfile();
+	await accountPatch('/admin/provider',{key:'custom-test',model:'custom-model'});
+	const schedule={planned_date:'2030-01-02',due_date:'2030-01-04',due_time:'17:00',remind_at:'2030-01-02T08:35'};
+	const upstream=vi.fn().mockResolvedValueOnce(toolStream('create_task',{title:'交费',...schedule}))
+		.mockResolvedValueOnce(reply('已记下'));
+	vi.stubGlobal('fetch',upstream);
+	expect(await (await post('/chat',{message:'周五下午五点前交费，周三去处理，周三提醒'})).text()).toContain('event: mutated');
+	const {model,messages,tools}=JSON.parse(upstream.mock.calls[0][1].body);
+	expect(model).toBe('custom-model');
+	expect(upstream.mock.calls[0][1].headers.Authorization).toBe('Bearer custom-test');
+	expect(JSON.stringify(messages)).toContain('08:35');
+	expect(tools.find((t:any)=>t.function.name==='create_task').function.parameters.properties)
+		.toEqual(expect.objectContaining({due_time:expect.anything(),remind_at:expect.anything(),planned_date:expect.anything()}));
+	const id=String(db.prepare("SELECT id FROM task WHERE title='交费'").get()!.id);
+	expect(getTask(db,id)).toMatchObject(schedule);
+	upstream.mockResolvedValueOnce(toolStream('update_task',{id,due_time:'17:25'})).mockResolvedValueOnce(reply('已改期'));
+	await (await post('/chat',{message:'截止时间改成下午五点二十五'})).text();
+	expect(getTask(db,id)).toMatchObject({...schedule,due_time:'17:25'});
+});
+
+it('clarifies uncertain progress and unsupported recurring reminders without writing or calling the model',async()=>{
+	await simpleProfile();
+	const upstream=vi.fn();
+	vi.stubGlobal('fetch',upstream);
+	expect(await (await post('/chat',{message:'那个牛奶的进度有推进'})).text()).toContain('具体推进到了哪一步');
+	expect(await (await post('/chat',{message:'每周二提醒我买牛奶'})).text()).toContain('暂时还不支持');
+	expect(upstream).not.toHaveBeenCalled();
+	expect(db.prepare('SELECT count(*) AS n FROM task').get()?.n).toBe(0);
+});
+
+it('only auto executes a single task in simple mode and includes a revision-aware undo for completion',async()=>{
+	await simpleProfile();
+	applyChange(db,{id:'milk',updated_at:new Date().toISOString(),fields:{title:'买牛奶',status:'doing'}});
+	const batch=['甲','乙'].map((title,index)=>({index,id:'c'+index,type:'function',function:{name:'create_task',arguments:JSON.stringify({title})}}));
+	const upstream=vi.fn().mockResolvedValueOnce(toolStream('update_task',{id:'milk',status:'done'}))
+		.mockResolvedValueOnce(reply('已完成'))
+		.mockResolvedValueOnce(sse([{choices:[{delta:{tool_calls:batch},finish_reason:'tool_calls'}]}]))
+		.mockResolvedValueOnce(toolStream('delete_task',{id:'milk'}));
+	vi.stubGlobal('fetch',upstream);
+	const stream=await (await post('/chat',{message:'牛奶已经买了'})).text();
+	expect(getTask(db,'milk')?.status).toBe('done');
+	expect(JSON.parse(stream.match(/event: mutated\ndata: (.+)/)![1]).undo)
+		.toEqual({id:'milk',title:'买牛奶',status:'doing',rev:getTask(db,'milk')!.rev});
+	expect(await (await post('/chat',{message:'记下甲和乙'})).text()).toContain('event: approval');
+	expect(await (await post('/chat',{message:'删除牛奶'})).text()).toContain('event: approval');
+	expect(db.prepare('SELECT title FROM task WHERE deleted_at IS NULL').all()).toEqual([{title:'买牛奶'}]);
+});
+
+it('does not replay old journal approvals, memory, summaries or plan data under a reduced scope, and restores them later',async()=>{
+	await request('/memory',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:'旧记忆'})});
+	const previous=await propose('create_time_entry',{date:'2026-01-04',title:'旧日迹',start_min:480,duration_min:30,category_id:'maintenance'});
+	db.exec("UPDATE assistant_settings SET summary='旧摘要'; INSERT INTO assistant_plan(id,title,date,start_min,duration_min,created_at) VALUES('old','旧计划','2099-01-01',90,30,'2026-01-01')");
+	await simpleProfile();
+	const reduced=await getState();
+	expect(reduced.approvals).toEqual([]);
+	expect(reduced.plans).toEqual([]);
+	expect(JSON.stringify(reduced)).not.toMatch(/旧日迹|旧记忆|旧摘要|旧计划/);
+	expect((await post('/approvals/'+previous.id,{decision:'approve'})).status).toBe(404);
+	const upstream=vi.fn().mockResolvedValueOnce(toolStream('create_time_entry',{date:'2026-01-04',title:'禁用',start_min:480,duration_min:30,category_id:'maintenance'}))
+		.mockResolvedValueOnce(reply('日迹未开启'));
+	vi.stubGlobal('fetch',upstream);
+	expect(await (await post('/chat',{message:'查看当天事项'})).text()).toContain('event: tool_error');
+	const first=JSON.parse(upstream.mock.calls[0][1].body);
+	expect(first.tools.map((tool:any)=>tool.function.name).join(',')).not.toMatch(/time|journal|plan|stats|tag|category|review/);
+	expect(JSON.stringify(first.messages)).not.toMatch(/旧日迹|旧记忆|旧摘要|旧计划/);
+	expect((await getState()).approvals).toEqual([]);
+	expect(db.prepare('SELECT COUNT(*) AS n FROM time_entry').get()?.n).toBe(0);
+	await simpleProfile(['time','plans','stats']);
+	const restored=await getState();
+	expect(restored.memory.content).toBe('旧记忆');
+	expect(restored.settings.summary).toBe('旧摘要');
+	expect(restored.approvals[0].id).toBe(previous.id);
+	expect(restored.plans[0].title).toBe('旧计划');
+});
+
+it('stops pending writes when module access changes while awaiting a model',async()=>{
+	await simpleProfile();
+	const {finish}=await pendingChat();
+	await accountPatch('/profile',{selected:['ai']});
+	expect(await finish(toolStream('create_task',{title:'过时的提醒',remind_at:'2030-01-01T09:00'}))).toContain('MODULE_DISABLED');
+	expect(db.prepare('SELECT COUNT(*) AS n FROM task').get()?.n).toBe(0);
+});
+
+it('excludes disabled journal context from proactive calls and charges only requests sent to the provider',async()=>{
+	await request('/settings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({proactive_daily:true,proactive_review:true,proactive_weekly:true})});
+	await simpleProfile();
+	await accountPatch('/admin/users/owner',{quota:1});
+	const upstream=vi.fn().mockResolvedValueOnce(Response.json({choices:[{message:{content:'今日重点'}}]}));
+	vi.stubGlobal('fetch',upstream);
+	await post('/memory/review',{});
+	expect((await post('/proactive',{})).status).toBe(200);
+	const context=JSON.parse(JSON.parse(upstream.mock.calls[0][1].body).messages[1].content);
+	expect(context).toMatchObject({review:false,weekly:false,day_entries:[],week_entries:[]});
+	expect((await post('/chat',{message:'再看一下'})).status).toBe(429);
+	expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+it('asks which task was meant when completing one of two open tasks with the same title',async()=>{
+	await simpleProfile();
+	for (const id of ['milkA','milkB']) applyChange(db,{id,updated_at:new Date().toISOString(),fields:{title:'买牛奶'}});
+	vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(toolStream('update_task',{id:'milkA',status:'done'})));
+	expect(await (await post('/chat',{message:'牛奶买好了'})).text()).toContain('有多项同名待办');
+	expect(['milkA','milkB'].map(id=>getTask(db,id)!.status)).toEqual(['todo','todo']);
+});
+
+it('defaults a day-only reminder without inventing a deadline, and blocks reminders when disabled',async()=>{
+	await simpleProfile();
+	const upstream=vi.fn().mockResolvedValueOnce(toolStream('create_task',{title:'买牛奶',remind_at:'2030-04-05'}))
+		.mockResolvedValueOnce(reply('已记下')).mockResolvedValueOnce(toolStream('create_task',{title:'买面包',remind_at:'2030-04-05T09:00'}))
+		.mockResolvedValueOnce(reply('提醒已关闭'));
+	vi.stubGlobal('fetch',upstream);
+	await (await post('/chat',{message:'2030 年 4 月 5 日提醒我买牛奶'})).text();
+	expect(db.prepare('SELECT due_date,due_time,remind_at FROM task').get()).toEqual({due_date:null,due_time:null,remind_at:'2030-04-05T08:35'});
+	await accountPatch('/profile',{selected:['ai']});
+	expect(await (await post('/chat',{message:'记得买面包'})).text()).toContain('event: tool_error');
+	const {tools}=JSON.parse(upstream.mock.calls[2][1].body);
+	expect(tools.find((t:any)=>t.function.name==='create_task').function.parameters.properties).not.toHaveProperty('remind_at');
+	expect(db.prepare("SELECT count(*) AS n FROM task WHERE title='买面包'").get()?.n).toBe(0);
+});
+
+it('isolates concurrent runs, conversations and memory for two signed-in users on one instance',async()=>{
+	const headers={cookie,'Content-Type':'application/json'};
+	const invite=await app.request('/api/admin/invites',{method:'POST',headers,body:JSON.stringify({simple:true})});
+	expect(invite.status).toBe(201);
+	const {token}=await invite.json() as {token:string};
+	const signup=await app.request('/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},
+		body:JSON.stringify({token,username:'audrey',password:'test-pass'})});
+	expect(signup.status).toBe(204);
+	const otherCookie=signup.headers.get('set-cookie')!.split(';')[0];
+	const self=await app.request('/api/auth/me',{headers:{cookie:otherCookie}});
+	expect(self.status).toBe(200);
+	const {id}=await self.json() as {id:string};
+	const other=async (path:string,body?:Record<string,unknown>)=>app.request('/api/assistant'+path,{
+		method:body?'POST':'GET',headers:{cookie:otherCookie,'X-Candy-User':id,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined
+	});
+	await request('/memory',{method:'PATCH',headers,body:JSON.stringify({content:'我的私人偏好'})});
+	const {runId,upstream,finish}=await pendingChat();
+	expect((await other('/runs/'+runId)).status).toBe(204);
+	expect((await other('/steer',{message:'继续',run_id:runId})).status).toBe(409);
+	upstream.mockResolvedValueOnce(reply('独立回复'));
+	expect(await (await other('/chat',{message:'我的独立清单'})).text()).toContain('独立回复');
+	expect(JSON.stringify(upstream.mock.calls[1])).not.toContain('我的私人偏好');
+	await finish(reply('管理员对话'));
+	const otherState=await (await other('/state')).text();
+	expect(otherState).toContain('我的独立清单');
+	expect(otherState).not.toMatch(/我的私人偏好|管理员对话/);
+	const original=JSON.stringify(await getState());
+	expect(original).toContain('我的私人偏好');
+	expect(original).not.toContain('独立回复');
+});
+
+it.each(['reminders','stats'])('isolates history, memory, results and approvals after disabling %s, then restores full mode',async module=>{
+	const all=['ai','voice','time','plans','jar','stats','reminders','details'];
+	await request('/memory',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:'原功能偏好'})});
+	await setAuto(true);
+	const upstream=vi.fn().mockResolvedValueOnce(toolStream('create_task',{title:'仅原上下文可见',remind_at:'2031-10-01T10:15'}))
+		.mockResolvedValueOnce(reply('原上下文消息'));
+	vi.stubGlobal('fetch',upstream);
+	await (await post('/chat',{message:'新增任务'})).text();
+	await setAuto(false);
+	const previous=await propose('create_task',{title:'待审批旧操作'});
+	db.exec("UPDATE assistant_settings SET summary='原功能摘要'");
+	await accountPatch('/profile',{selected:all.filter(f=>f!==module)});
+	const limited=await getState();
+	expect(JSON.stringify(limited)).not.toMatch(/原功能|原上下文|待审批旧操作/);
+	expect(limited.approvals).toEqual([]);
+	expect((await post('/approvals/'+previous.id,{decision:'approve'})).status).toBe(404);
+	const fresh=vi.fn().mockResolvedValueOnce(reply('新上下文消息'));
+	vi.stubGlobal('fetch',fresh);
+	await (await post('/chat',{message:'你好'})).text();
+	expect(fresh.mock.calls[0][1].body).not.toMatch(/原功能|原上下文|待审批旧操作|2031-10-01T10:15/);
+	await accountPatch('/profile',{selected:all});
+	const restored=await getState();
+	expect(restored.memory.content).toBe('原功能偏好');
+	expect(restored.settings.summary).toBe('原功能摘要');
+	expect(restored.approvals[0].id).toBe(previous.id);
+	expect(JSON.stringify(restored.messages)).toContain('原上下文消息');
+	expect(JSON.stringify(restored.messages)).not.toContain('新上下文消息');
+});
+
+it.each(['update_task','delete_task'])('requires full mode approval before a multi-task batch containing %s',async name=>{
+	await setAuto(true);
+	for (const id of ['a','b']) applyChange(db,{id,updated_at:new Date().toISOString(),fields:{title:id}});
+	const calls=[
+		{name:'update_task',args:{id:'a',status:'done'}},
+		{name,args:name==='update_task'?{id:'b',status:'done'}:{id:'b'}}
+	].map(({name,args},index)=>({index,id:'change-'+index,type:'function',function:{name,arguments:JSON.stringify(args)}}));
+	const upstream=vi.fn().mockResolvedValueOnce(sse([{choices:[{delta:{tool_calls:calls},finish_reason:'tool_calls'}]}]))
+		.mockResolvedValueOnce(reply('处理完成'));
+	vi.stubGlobal('fetch',upstream);
+	const stream=await (await post('/chat',{message:'处理甲和乙'})).text();
+	expect(stream).not.toContain('event: mutated');
+	expect(stream).toContain('event: approval');
+	expect(getTask(db,'a')!.status).toBe('todo');
+	expect(getTask(db,'b')).toMatchObject({status:'todo',deleted_at:null});
+	const pending=(await getState()).approvals[0];
+	expect(pending.actions).toHaveLength(2);
+	expect((await post('/approvals/'+pending.id,{decision:'approve'})).status).toBe(200);
+	expect(getTask(db,'a')!.status).toBe('done');
+	if (name==='delete_task') expect(getTask(db,'b')!.deleted_at).toBeTruthy();
+	else expect(getTask(db,'b')!.status).toBe('done');
+});
+
+it('does not auto-complete a second task when the model splits a multi-task request into separate steps',async()=>{
+	await setAuto(true);
+	for (const id of ['a','b']) applyChange(db,{id,updated_at:new Date().toISOString(),fields:{title:id}});
+	const upstream=vi.fn().mockResolvedValueOnce(toolStream('update_task',{id:'a',status:'done'}))
+		.mockResolvedValueOnce(toolStream('update_task',{id:'b',status:'done'}));
+	vi.stubGlobal('fetch',upstream);
+	const stream=await (await post('/chat',{message:'甲做完了'})).text();
+	expect(stream).toContain('event: approval');
+	expect(getTask(db,'a')!.status).toBe('done');
+	expect(getTask(db,'b')!.status).toBe('todo');
+});

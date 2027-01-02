@@ -24,6 +24,8 @@ export const fieldsSchema = z
 		created_at: iso,
 		completed_at: iso.nullable(),
 		due_time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, '截止时间须为 HH:mm').nullable(),
+		remind_at: z.string().regex(/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d$/).refine(s=>isISODate(s.slice(0,10))).nullable(),
+		planned_date: z.string().refine(isISODate).nullable(),
 		due_date: z.string().nullable().refine((value) => value === null || isISODate(value), '截止日期须为 YYYY-MM-DD'),
 		deleted_at: iso.nullable()
 	})
@@ -49,6 +51,8 @@ export interface TaskRow {
 	completed_at: string | null;
 	due_date: string | null;
 	due_time: string | null;
+	remind_at: string | null;
+	planned_date: string | null;
 	deleted_at: string | null;
 	fa: string;
 	rev: number;
@@ -135,9 +139,9 @@ export function applyChange(db: DatabaseSync, ch: Change): boolean {
 		const fa: Record<string, string> = {};
 		for (const k of Object.keys(f)) fa[k] = ts;
 		db.prepare(
-			`INSERT INTO task (id, parent_id, pos, title, status, tier, flag, note, source, source_ref, created_at, updated_at, completed_at, due_date, due_time, deleted_at, fa, rev)
-			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-		).run(ch.id, f.parent_id ?? null, f.pos ?? 0, f.title, f.status ?? 'todo', f.tier ?? null, f.flag ?? null, f.note ?? null, f.source ?? null, f.source_ref ?? null, f.created_at ?? ts, ts, f.completed_at ?? null, f.due_date ?? null, f.due_time ?? null, f.deleted_at ?? null, JSON.stringify(fa), nextRev(db));
+			`INSERT INTO task (id, parent_id, pos, title, status, tier, flag, note, source, source_ref, created_at, updated_at, completed_at, due_date, due_time, planned_date, remind_at, deleted_at, fa, rev)
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+		).run(ch.id, f.parent_id ?? null, f.pos ?? 0, f.title, f.status ?? 'todo', f.tier ?? null, f.flag ?? null, f.note ?? null, f.source ?? null, f.source_ref ?? null, f.created_at ?? ts, ts, f.completed_at ?? null, f.due_date ?? null, f.due_time ?? null, f.planned_date ?? null, f.remind_at ?? null, f.deleted_at ?? null, JSON.stringify(fa), nextRev(db));
 		return true;
 	}
 
