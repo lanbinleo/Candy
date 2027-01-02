@@ -37,9 +37,34 @@ test('日夜间：设置里切换立即生效，刷新后保持，跟随系统',
 	await expectTheme(page, 'light');
 	await page.emulateMedia({ colorScheme: 'dark' });
 	await expectTheme(page, 'dark');
+	await page.emulateMedia({ colorScheme:'light' });
+	await expectTheme(page,'light');
+	await page.emulateMedia({ colorScheme:'dark' });
+	await expectTheme(page,'dark');
 	await group.getByRole('button', { name: '浅色' }).click();
 	await expectTheme(page, 'light');
 	await page.emulateMedia({ colorScheme: 'light' });
+});
+
+test('恢复可见时补上错过的深浅色变化，手动选择优先', async ({page})=>{
+	await page.addInitScript(()=>{
+		const original=window.matchMedia.bind(window);
+		window.matchMedia=query=>{
+			const m=original(query);
+			if(query==='(prefers-color-scheme: dark)') m.addEventListener=()=>{};
+			return m;
+		};
+	});
+	await page.emulateMedia({colorScheme:'dark'});
+	await login(page);
+	await expectTheme(page,'dark');
+	await page.emulateMedia({colorScheme:'light'});
+	await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+	await expectTheme(page,'light');
+	await settingsLink(page).click();
+	await page.getByRole('group',{name:'主题'}).getByRole('button',{name:'深色'}).click();
+	await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+	await expectTheme(page,'dark');
 });
 
 test('分类编辑：改名、新增、停用都反映到快录', async ({ page }, info) => {

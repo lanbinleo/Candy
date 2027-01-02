@@ -211,6 +211,14 @@ try {
 	});
 	env.DISPLAY = ':' + (await ready(display, display.stdio[3]));
 	env.DBUS_SESSION_BUS_ADDRESS = await ready(start('dbus-daemon', ['--session', '--nofork', '--print-address=1']));
+	let source;
+	if (process.env.CANDY_DBUS_PYTHON) {
+		// This process and the WebView only see the temporary session bus started above.
+		source = start(process.env.CANDY_DBUS_PYTHON,[join(import.meta.dirname,'appearance-portal.py')], {
+			env:{ ...env, PYTHONPATH:process.env.PYTHONPATH, GI_TYPELIB_PATH:process.env.GI_TYPELIB_PATH }
+		});
+		await ready(source);
+	}
 	const backend = await server();
 	const driverPort = await freePort();
 	endpoint = 'http://' + host + ':' + driverPort;
@@ -227,6 +235,18 @@ try {
 	await type('input[type=password]', 'e2e-pass');
 	await click('form button.pink');
 	await focused();
+	if (source) {
+		await type(quick,'未提交的草稿');
+		for (const [value, expected] of [[1,'dark'],[2,'light']]) {
+			dbus('org.freedesktop.portal.Desktop','/org/freedesktop/portal/desktop','org.candy.Test.Change','uint32:'+value);
+			await until("document.documentElement.dataset.theme==='"+expected+"'");
+			expect(await evaluate("document.querySelector('[data-testid=quick-add]').value")).toBe('未提交的草稿');
+		}
+		key('ctrl+a');
+		key('BackSpace');
+		source.kill();
+		console.log('Live portal dark → light change kept the draft intact');
+	}
 	expect(existsSync(autostart)).toBe(false);
 	for (const text of ['T1 明天下午三点 讨论发布计划', 'T2 测试手机端备注', '整理会议记录']) {
 		await type(quick, text);
@@ -324,6 +344,39 @@ try {
 		await until(`!document.querySelector('.results').innerText.includes('准备演示材料')`);
 		expect(await headings()).toEqual(expected);
 		console.log('Tier headings stable across expand and collapse');
+
+		// Switch to a second account on the same origin. The embedded client must
+		// bind its own cookie and user header, including after a process restart.
+		const post = async (path, data, cookie='') => {
+			const response=await fetch(url+'/api/'+path, {
+				method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(data)
+			});
+			expect(response.ok).toBe(true);
+			return response;
+		};
+		const login=await post('auth/login',{password:'e2e-pass'});
+		const owner=login.headers.get('set-cookie').split(';')[0];
+		const {token}=await (await post('admin/invites',{simple:true},owner)).json();
+		await post('auth/register',{token,username:'second',password:'test-member'});
+		await click('header button:first-of-type');
+		await click('.settings button:last-child');
+		await type('input[autocomplete=username]','second');
+		await type('input[type=password]','test-member');
+		await click('form button.pink');
+		await focused();
+		await until("document.querySelectorAll('[data-result]').length===0");
+		await type(quick,'明天上午九点提醒我取快递');
+		key('ctrl+Return');
+		await until("document.querySelector('.results').innerText.includes('取快递')");
+		await until("!document.querySelector('footer').innerText.includes('待同步')");
+		const adminTasks=await (await fetch(url+'/api/tasks',{headers:{cookie:owner}})).json();
+		expect(adminTasks.tasks.some(t=>t.title.includes('取快递'))).toBe(false);
+		await close();
+		await launch();
+		await focused();
+		await until("document.querySelector('.results').innerText.includes('取快递')");
+		expect(await evaluate("document.querySelectorAll('[data-result]').length")).toBe(1);
+		console.log('Second account, scoped sync, local storage and restart OK');
 		await close();
 	}
 } catch (error) {

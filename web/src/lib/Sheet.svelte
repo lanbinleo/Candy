@@ -110,7 +110,7 @@
 	/* 子组件里的底部操作区：贴住弹层底边，长表单也不用滚到底才能保存 */
 	.sheet-body :global(.sheet-foot) {
 		position: sticky; bottom: -20px; z-index: 1; margin: 4px -20px -20px; padding: 12px 20px 20px;
-		background: linear-gradient(to bottom, transparent, var(--card) 14px); display: flex; gap: 8px; align-items: center;
+		background: var(--card); display: flex; gap: 8px; align-items: center;
 	}
 
 	@media (prefers-reduced-motion: no-preference) {

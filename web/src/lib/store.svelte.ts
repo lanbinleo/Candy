@@ -1,12 +1,14 @@
+import { scoped, enabled } from '#lib/account.svelte.ts';
 // 本地优先的任务仓库：缓存 + 离线队列 + 同步（见 docs/01-prd.md「同步协议」）
 import { api, ApiError, type Change, type Fields, type Task, type VoiceTask } from './api.ts';
 import { clockAt } from './capture.ts';
 import { dayFormatter } from './stats.ts';
 
-const K_TASKS = 'candy-tasks';
-const K_QUEUE = 'candy-queue';
-const K_REV = 'candy-rev';
-const K_ZONE = 'candy-time-zone';
+const K_TASKS = scoped('candy-tasks');
+const K_QUEUE = scoped('candy-queue');
+const K_REV = scoped('candy-rev');
+const K_REMINDERS=scoped('candy-cache-reminders');
+const K_ZONE = scoped('candy-time-zone');
 
 function load<T>(key: string, d: T): T {
 	try {
@@ -48,6 +50,21 @@ class Store {
 	private inFlight?: Promise<void>;
 	private inited = false;
 	private lastPull = -Infinity;
+	private accessGeneration = 0;
+	private reminders = true;
+
+	checkReminderAccess(current:boolean) {
+		if (current===this.reminders) return;
+		this.reminders=current;
+		this.accessGeneration++;
+		this.rev=0;
+		if (!current) {
+			for (const row of Object.values(this.tasks)) row.remind_at=null;
+			for (const pending of this.queue) delete pending.fields.remind_at;
+		}
+		this.persist();
+		void this.sync();
+	}
 
 	pending = $derived(this.queue.length);
 
@@ -68,7 +85,13 @@ class Store {
 				this.tasks[id] = { ...base, ...fields, id, updated_at } as Task;
 			}
 		}
-		this.rev = load<number>(K_REV, 0);
+		this.reminders=enabled('reminders');
+		const changed=load(K_REMINDERS,true)!==this.reminders;
+		this.rev=changed?0:load<number>(K_REV,0);
+		if(!this.reminders) {
+			for(const row of Object.values(this.tasks)) row.remind_at=null;
+			for(const pending of this.queue) delete pending.fields.remind_at;
+		}
 		this.ready = true;
 		this.online = navigator.onLine;
 
@@ -125,7 +148,7 @@ class Store {
 	private persist() {
 		// Do not advance the cached revision without the corresponding tasks.
 		save(K_QUEUE, this.queue);
-		if (save(K_TASKS, this.tasks)) save(K_REV, this.rev);
+		if (save(K_TASKS, this.tasks) && save(K_REV, this.rev)) save(K_REMINDERS,this.reminders);
 	}
 
 	/** 本地改动：立即生效 + 入队（同一任务合并，字段取最新） + 触发同步 */
@@ -185,7 +208,7 @@ class Store {
 
 	// —— 写操作 ——
 	/** 新建任务；顶层会识别标题里的 T1~T4 前缀。返回新任务 id */
-	add(title: string, parentId: string | null = null, opts: { after?: string | null; before?: string; due_date?: string | null; due_time?: string | null; tier?: number | null; note?: string; delayed?: boolean; requireQueue?: boolean } = {}): string | null {
+	add(title: string, parentId: string | null = null, opts: { after?: string | null; before?: string; due_date?: string | null; due_time?: string | null; remind_at?:string|null; tier?: number | null; note?: string; delayed?: boolean; requireQueue?: boolean } = {}): string | null {
 		let t = title.trim();
 		if (!t) return null;
 		let tier = opts.tier ?? null;
@@ -201,8 +224,8 @@ class Store {
 		const index = opts.before ? Math.max(0,sibs.findIndex(s => s.id === opts.before)) : opts.after === null ? 0 : anchor < 0 ? sibs.length : anchor + 1;
 		const pos = this.positionAt(sibs, index);
 		const id = this.insert(t, parentId, pos, tier, 'manual', opts.due_date ?? null);
-		if (opts.note || opts.due_time || opts.delayed) this.enqueue(id, {
-			note:opts.note || null, due_time:opts.due_time ?? null, ...(opts.delayed ? {status:'delayed' as const} : {})
+		if (opts.note || opts.due_time || opts.remind_at || opts.delayed) this.enqueue(id, {
+			note:opts.note || null, due_time:opts.due_time ?? null, ...(opts.remind_at?{remind_at:opts.remind_at}:{}), ...(opts.delayed ? {status:'delayed' as const} : {})
 		});
 		if (opts.requireQueue) {
 			if (!save(K_QUEUE, this.queue)) {
@@ -218,9 +241,10 @@ class Store {
 	}
 
 	/** 校验过的 create_task 工具调用，父子项一起入队、持久化和推送。 */
-	addVoiceTask({ title, tier, due_date, subtasks }: VoiceTask): string {
+	addVoiceTask({ title, tier, due_date, due_time, remind_at, planned_date, subtasks }: VoiceTask): string {
 		const roots = this.children(null);
 		const id = this.insert(title, null, this.positionAt(roots, roots.length), tier, 'voice', due_date ?? null);
+		if (due_time || remind_at || planned_date) this.enqueue(id,{due_time:due_date ? due_time ?? null : null, remind_at:remind_at??null,planned_date:planned_date??null});
 		for (const [index, child] of subtasks.entries()) {
 			this.insert(child, id, index + 1, null, 'voice');
 		}
@@ -362,7 +386,9 @@ class Store {
 				this.again = false;
 				this.lastPull = performance.now();
 				const sent = this.queue.slice(0, 500).map((q) => ({ ...q, fields: { ...q.fields } }));
+				const requested=this.accessGeneration;
 				const res = sent.length ? await api.push(this.rev, sent) : await api.pull(this.rev);
+				if (requested!==this.accessGeneration) { this.again=true;continue; }
 				// 已发出的改动出队；发送期间新产生的改动（同一任务 updated_at 更新）保留
 				this.queue = this.queue.filter((q) => {
 					const s = sent.find((x) => x.id === q.id);

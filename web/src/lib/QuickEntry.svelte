@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { scoped, account, enabled } from '#lib/account.svelte.ts';
 	import { untrack } from 'svelte';
 	import VoiceInput from './VoiceInput.svelte';
 	import Note from './Note.svelte';
@@ -23,7 +24,7 @@
 		submitted?: (keep: boolean) => void;
 		browse?: () => void;
 	} = $props();
-	const key = 'candy-capture-draft';
+	const key = scoped('candy-capture-draft');
 	function restore() {
 		try {
 			return JSON.parse(localStorage.getItem(key) ?? '{}') ?? {};
@@ -38,7 +39,7 @@
 	let input: HTMLInputElement,
 		editor: Note,
 		caret = 0;
-	const result = $derived(capture(text, store.clock, date, ignored, smart));
+	const result = $derived(capture(text, store.clock, date, ignored, smart, enabled('reminders')?account.defaultTime:null));
 	$effect(() => {
 		if (!desktop) return;
 		try {
@@ -59,8 +60,9 @@
 	function add(keep = false) {
 		if (!result.title) return;
 		if (result.title.length > 500) return toast.show('标题最多 500 字');
-		const { title, tier, due_time, due_date } = result;
-		if (store.add(title, null, { tier, due_date, due_time, note, requireQueue: desktop })) {
+		const { title, tier, due_time, due_date, remind_at } = result;
+		if (result.warning) {toast.show(result.warning);return;}
+		if (store.add(title, null, { tier, due_date, due_time, remind_at, note, requireQueue: desktop })) {
 			clear();
 			focus();
 			submitted?.(keep);
@@ -138,6 +140,7 @@
 		>
 	</button>
 </div>
+{#if result.warning}<div class="label" role="status">{result.warning}</div>{/if}
 {#if result.tags.length}
 	<div class="tags">
 		{#each result.tags as tag}

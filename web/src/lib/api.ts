@@ -1,3 +1,4 @@
+import {identity,forget,type Profile} from './account.svelte.ts';
 // 后端客户端（接口见 docs/01-prd.md）
 import { goto } from '$app/navigation';
 import { invalidateJournal } from './time/storage.ts';
@@ -21,15 +22,17 @@ export interface Task {
 	completed_at: string | null;
 	due_date: string | null;
 	due_time?: string | null;
+	remind_at?: string | null;
+	planned_date?: string | null;
 	deleted_at: string | null;
 	rev: number;
 }
 
 /** 可同步的字段（和服务端 fieldsSchema 对应） */
-export type Fields = Partial<Pick<Task, 'parent_id' | 'pos' | 'title' | 'status' | 'tier' | 'flag' | 'note' | 'source' | 'source_ref' | 'created_at' | 'completed_at' | 'due_date' | 'due_time' | 'deleted_at'>>;
+export type Fields = Partial<Pick<Task, 'parent_id' | 'pos' | 'title' | 'status' | 'tier' | 'flag' | 'note' | 'source' | 'source_ref' | 'created_at' | 'completed_at' | 'due_date' | 'due_time' | 'remind_at' | 'planned_date' | 'deleted_at'>>;
 export interface Change { id: string; updated_at: string; fields: Fields }
 export interface SyncResult { rev: number; tasks: Task[] }
-export interface VoiceTask { title: string; tier: number; due_date?: string | null; subtasks: string[]; question: string }
+export interface VoiceTask { title: string; tier: number; due_date?: string | null; due_time?:string|null; remind_at?:string|null; planned_date?:string|null; subtasks: string[]; question: string }
 export interface VoiceResult { task: VoiceTask | null; transcript?: string }
 export interface AssistantMessage { id:string; role:'user'|'assistant'|'system'|'tool'; content:string; kind:string; meta:Record<string, any>; created_at:string }
 export interface AssistantApproval { id:string; created_at:string; actions:{name:string;description:string;args?:{title?:string;content?:string;subtasks?:(string|{title:string;subtasks?:string[]})[];source_at?:string}}[] }
@@ -60,11 +63,11 @@ export async function req<T>(method: string, path: string, body?: unknown, expec
 	const res = await transport('/api' + path, {
 		method, signal,
 		credentials: 'same-origin',
-		headers: { ...(body === undefined ? {} : { 'Content-Type': contentType }), ...(expected ? { 'If-Match':expected } : {}) },
+		headers: { 'X-Candy-User':identity, ...(body === undefined ? {} : { 'Content-Type': contentType }), ...(expected ? { 'If-Match':expected } : {}) },
 		body: body instanceof Blob ? body : JSON.stringify(body)
 	}).catch(() => { throw new ApiError(0, 'NETWORK', '连不上服务器，检查网络后重试'); });
 	if (!res.ok) {
-		if (res.status === 401 && path !== '/auth/login') invalidateJournal({ type:'logout', expired:true });
+		if (res.status === 401 && path !== '/auth/login') { forget(); invalidateJournal({ type:'logout', expired:true }); }
 		const j = await res.json().catch(() => null);
 		throw new ApiError(res.status, j?.error?.code ?? 'HTTP', j?.error?.message ?? res.statusText);
 	}
@@ -73,9 +76,10 @@ export async function req<T>(method: string, path: string, body?: unknown, expec
 
 export const api = {
 	runtimeConfig: () => req<{time_zone:string}>('GET','/health'),
-	login: (password: string) => req<void>('POST', '/auth/login', { password }),
-	logout: () => req<void>('POST', '/auth/logout').finally(() => invalidateJournal({ type:'logout' })),
-	me: () => req<void>('GET', '/auth/me'),
+	login: (password: string, username='') => req<void>('POST', '/auth/login', { password, username:username.trim()||'admin' }),
+	register: (username:string,password:string,token:string)=>req<void>('POST','/auth/register',{username,password,token}),
+	logout: () => req<void>('POST', '/auth/logout').then(() => { forget(); invalidateJournal({ type:'logout' }); }),
+	me: () => req<Profile>('GET', '/auth/me'),
 	voiceConfig: () => req<{ enabled: boolean }>('GET', '/voice'),
 	voice: (audio: Blob, signal: AbortSignal) => req<VoiceResult>('POST', '/voice', audio, undefined, signal),
 	voiceTranscribe: (audio: Blob, signal: AbortSignal) => req<{transcript:string}>('POST','/voice/transcribe',audio,undefined,signal),
@@ -95,7 +99,7 @@ export const api = {
 	importBackup: (b: unknown, dry: boolean) =>
 		req<{ dry_run: boolean; incoming?: number; current?: number; imported?: number; time_entries?: number | null }>('POST', '/import' + (dry ? '?dry_run=1' : ''), b)
 			.then((result) => {
-				if (!dry) invalidateJournal({ type:'reset' });
+				if (!dry && result.time_entries!=null) invalidateJournal({ type:'reset' });
 				return result;
 			})
 };

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import {enabled} from '#lib/account.svelte.ts';
 	import { openTask } from '#lib/task-sheet.ts';
 	import { goto } from '$app/navigation';
 	import Jar from '#lib/Jar.svelte';
@@ -22,7 +23,7 @@
 
 <div class="stack page">
 	<header class="head">
-		<h1 class="h1">糖果罐</h1>
+		<h1 class="h1">{enabled('jar')?'糖果罐':'完成统计'}</h1>
 		<span class="spacer"></span>
 		<div class="seg" role="group" aria-label="糖果罐页面">
 			<button aria-pressed={tab==='overview'} onclick={()=>goto('/jar')}>概览</button>
@@ -31,6 +32,7 @@
 	</header>
 
 	{#if tab==='overview'}
+	{#if enabled('stats')}
 	<div class="card stats">
 		<div class="cell"><b>{s.today_done}</b><span>今天</span></div>
 		<div class="cell"><b>{s.week_done}</b><span>本周</span></div>
@@ -38,6 +40,8 @@
 		<div class="cell"><b>{s.total}</b><span>累计</span></div>
 	</div>
 
+	{/if}
+	{#if enabled('jar')}
 	<div class="card jarcard">
 		<Jar candies={s.candies} onclick={(id) => openTask(id)} />
 		<div class="legend row wrap-row">
@@ -48,6 +52,8 @@
 		</div>
 	</div>
 
+	{/if}
+	{#if enabled('stats')}
 	<div class="card">
 		<div class="h2">每日完成</div>
 		<Heatmap heat={s.heat} today={s.today} />
@@ -72,6 +78,7 @@
 			<div class="label">还没有完成的任务，去清单里勾第一颗糖吧</div>
 		{/if}
 	</div>
+	{/if}
 	{:else}
 		<DoneList/>
 	{/if}

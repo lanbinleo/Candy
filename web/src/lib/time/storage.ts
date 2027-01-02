@@ -1,3 +1,4 @@
+import { scoped } from '#lib/account.svelte.ts';
 import type { Config, Entry, Summary } from './client.ts';
 
 export type JournalChange =
@@ -9,11 +10,11 @@ export type JournalChange =
 
 export interface DaySnapshot { entries: Entry[]; stats: Summary }
 
-const PREFIX = 'candy-time-v1:';
+const PREFIX = scoped('candy-time-v1:');
 export const configKey = PREFIX + 'config';
-const SIGNAL = 'journal-change-v1';
-export const capturePrefix = 'candy-capture:';
-const SESSION = 'journal-session-v1';
+export const SIGNAL = scoped('journal-change-v1');
+export const capturePrefix = scoped('candy-capture:');
+const SESSION = scoped('journal-session-v1');
 const LIMIT = 24;
 // localStorage uses UTF-16. Keep room for Candy's offline task queue.
 const CHAR_BUDGET = 512 * 1024;
@@ -121,7 +122,7 @@ export function invalidateJournal(change: JournalChange) {
 				if (day) write(key, { ...day, entries: mergeEntries(day.entries, change.entries.filter(e => e.date === date)) }, performance.timeOrigin + performance.now());
 			} else localStorage.removeItem(key);
 		}
-		if (change.type === 'reset' || (change.type === 'logout' && !change.expired)) {
+		if (change.type === 'reset') {
 			for (const key of Object.keys(localStorage)) if (key.startsWith(capturePrefix)) localStorage.removeItem(key);
 		}
 		const nonce = crypto.randomUUID();

@@ -3,7 +3,7 @@
 	import { version } from '$app/env';
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
-	import { onDestroy } from 'svelte';
+	import { account, enabled, applyProfile, known, observeProfile } from '#lib/account.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { api } from '#lib/api.ts';
 	import { store } from '#lib/store.svelte.ts';
@@ -19,7 +19,7 @@
 	let { children }: LayoutProps = $props();
 	let ready = $state(false);
 
-	const nav = [
+	const links = [
 		{ href: '/', label: '清单', paths: ['M5 6.5h14', 'M5 12h14', 'M5 17.5h9'] },
 		{ href: '/time', label: '日迹', paths: ['M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18', 'M12 7v5l3 2'] },
 		{ href: '/assistant', label: 'AI', paths: ['M12 3v4', 'M12 17v4', 'M3 12h4', 'M17 12h4', 'm5.6 5.6 2.8 2.8', 'm15.6 15.6 2.8 2.8', 'm18.4 5.6-2.8 2.8', 'm8.4 15.6-2.8 2.8'] },
@@ -31,38 +31,56 @@
 	const isLogin = $derived(page.url.pathname === '/login');
 	const active = (href: string) => (href === '/' ? page.url.pathname === '/' : href === '/jar' ? page.url.pathname.startsWith('/jar') || page.url.pathname === '/done' : page.url.pathname.startsWith(href));
 
-	// 初始化必须放在 untrack 里：store.init() 内部会读 store.syncing（$state）并写它，
-	// 若被 $effect 追踪，这个 effect 会自己失效自己，形成每秒几十次同步的死循环。
-	let started = false;
-	$effect(() => {
-		if (isLogin || compact) {
-			ready = true;
-			return;
-		}
-		if (started) return;
-		started = true;
-		untrack(() => {
-			// 本地有缓存说明登录过：先直接渲染，校验在后台进行；只有服务器明确说没登录才跳登录页
-			const stop = store.init();
-			if (Object.keys(localStorage).some((k) => k.startsWith('candy-'))) ready = true;
-			api.me()
-				.then(() => (ready = true))
-				.catch((e) => {
-					// 断网时继续用本地缓存，只有明确 401 才回登录页
-					if (e?.status === 0) ready = true;
-					else goto('/login');
-				});
-			onDestroy(stop);
-		});
+	function allowed(path:string) {
+		if(path.startsWith('/time')) return enabled('time');
+		if(path.startsWith('/jar') || path==='/done') return enabled('jar') || enabled('stats');
+		if(path.startsWith('/assistant')) return enabled('ai');
+		if(path.startsWith('/settings/admin')) return account.admin;
+		return true;
+	}
+	const nav=$derived(links.filter(n=>allowed(n.href)));
+	$effect(()=>{
+		if(isLogin || compact) return;
+		let disposed=false;
+		let stop:(()=>void)|undefined;
+		const refresh=async (initial=false)=>{
+			try {
+				const profile=await api.me();
+				if(disposed || !applyProfile(profile)) return;
+			} catch (err) {
+				if(disposed) return;
+				if ((err as {status:number}).status!==0 || !known()) { location.replace('/login'); return; }
+			}
+			if(initial) {
+				stop=store.init();
+				if (page.url.pathname==='/' && account.home==='assistant' && account.onboarded) await goto('/assistant',{replaceState:true});
+				ready=true;
+			}
+		};
+		untrack(()=>void refresh(true));
+		const check=()=>{if(document.visibilityState==='visible' && ready) void refresh();};
+		window.addEventListener('storage',observeProfile);
+		document.addEventListener('visibilitychange',check);
+		return ()=>{disposed=true;stop?.();window.removeEventListener('storage',observeProfile);document.removeEventListener('visibilitychange',check);};
 	});
-
+	$effect(()=>{
+		if(!ready || isLogin || compact) return;
+		if(!account.onboarded && page.url.pathname!=='/welcome') void goto('/welcome',{replaceState:true});
+		else if(!allowed(page.url.pathname)) void goto('/',{replaceState:true});
+	});
 	$effect(() => {
 		if (compact || import.meta.env.DEV || typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !window.isSecureContext) return;
 		navigator.serviceWorker.register(`/sw.js?v=${encodeURIComponent(version)}`, { updateViaCache: 'none' }).catch(() => {});
 	});
 
 	$effect(() => {
-		if (!compact && !isLogin && ready) return untrack(() => outbox.start());
+		if (!compact && !isLogin && ready && enabled('time')) return untrack(() => outbox.start());
+	});
+
+	$effect(()=>{
+		if(!ready || isLogin || compact) return;
+		const reminders=enabled('reminders');
+		untrack(()=>store.checkReminderAccess(reminders));
 	});
 
 	// 只在「离线」或「有待同步」时提示；平时不占版面
@@ -77,9 +95,11 @@
 
 {#if isLogin || compact}
 	{@render children()}
-{:else if ready}
+{:else if ready && page.url.pathname==='/welcome'}
+	{@render children()}
+{:else if ready && account.onboarded && allowed(page.url.pathname)}
 	<div class="shell" class:chat={page.url.pathname === '/assistant'}>
-		<aside>
+		<aside class:simple={account.simple}>
 			<div class="brand">Candy
 				<button class="theme" onclick={toggleTheme} aria-label={theme.dark ? '切换到浅色' : '切换到深色'} title={theme.dark ? '切换到浅色' : '切换到深色'}>
 					{#if theme.dark}
@@ -94,7 +114,7 @@
 					<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
 						{#each n.paths as d}<path {d} />{/each}
 					</svg>
-					<span>{n.label}</span>
+					<span>{n.href==='/assistant' && account.simple ? '助理' : n.href==='/jar' && !enabled('jar') ? '统计' : n.label}</span>
 				</a>
 			{/each}
 			{#if showStatus}
@@ -107,8 +127,10 @@
 			{#if showStatus}
 				<div class="sync top" class:off={!store.online}><i></i><span>{status}</span></div>
 			{/if}
-			{#if page.url.pathname !== '/'}<DueReminder />{/if}
-			{@render children()}
+			{#if page.url.pathname !== '/' && !(account.simple && page.url.pathname==='/assistant')}<DueReminder />{/if}
+			{#key account.features.join(',') + ':' + account.simple}
+				{@render children()}
+			{/key}
 		</main>
 	</div>
 	{#if page.state.taskSheet}
@@ -130,6 +152,8 @@
 	aside a { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: var(--faint); padding: 4px 16px; position: relative; }
 	aside a.on { color: var(--ink); }
 	@media (max-width: 899px) { aside a { flex: 1; padding: 4px 0; } }
+	aside.simple a { color:color-mix(in srgb,var(--ink) 70%,var(--card)); font-size:14px }
+	aside.simple a.on { color:var(--ink);font-weight:600 }
 	aside a.on::before { content: ''; position: absolute; top: -9px; width: 28px; height: 3px; border-radius: 2px; background: var(--pink); }
 	.brand { display: none; }
 	.sync { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
@@ -141,6 +165,7 @@
 		aside { top: 0; right: auto; width: 220px; flex-direction: column; justify-content: flex-start; gap: 4px; border-top: 0; border-right: 1px solid var(--line); padding: 28px 16px; }
 		aside a { flex-direction: row; gap: 12px; font-size: 15px; padding: 12px 14px; border-radius: 14px; color: var(--muted); }
 		aside a.on { background: var(--ink); color: var(--on-ink); }
+		aside.simple a.on { color:var(--on-ink) }
 		aside a.on::before { display: none; }
 		.brand { display: flex; align-items: center; justify-content: space-between; font-size: 22px; font-weight: 600; padding: 0 4px 24px 14px; }
 		.theme { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); transition: background-color var(--dur-fast), color var(--dur-fast); }

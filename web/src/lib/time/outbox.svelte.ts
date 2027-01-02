@@ -1,6 +1,6 @@
 import { ApiError, req } from '#lib/api.ts';
 import { shiftDay, type Entry, type NewEntry } from './client.ts';
-import { capturePrefix, invalidateJournal } from './storage.ts';
+import { SIGNAL, capturePrefix, invalidateJournal } from './storage.ts';
 
 interface Capture { key: string; input: NewEntry; at: string; error?: string }
 
@@ -68,7 +68,7 @@ class CaptureOutbox {
 						localStorage.removeItem(key);
 					}
 				} catch (err) {
-					if (!(err instanceof ApiError) || !err.status || err.status === 401 || err.status === 408 || err.status === 429 || err.status >= 500) break;
+					if (!(err instanceof ApiError) || !err.status || err.status === 401 || err.status === 403 || err.status === 408 || err.status === 429 || err.status >= 500) break;
 					if (localStorage.getItem(key)) {
 						localStorage.setItem(key, JSON.stringify({ ...item, error: err.message || '服务器拒绝了这条记录' }));
 						invalidateJournal({ type: 'dates', dates: parts(item).map(entry => entry.date) });
@@ -83,12 +83,12 @@ class CaptureOutbox {
 		this.active = true;
 		const resume = () => { this.read(); void this.flush(); };
 		const changed = (event: StorageEvent) => {
-			if (event.key === 'journal-change-v1' || event.key?.startsWith(capturePrefix)) resume();
+			if (event.key === SIGNAL || event.key?.startsWith(capturePrefix)) resume();
 		};
 		const local = () => resume();
 		const visible = () => { if (!document.hidden) resume(); };
 		window.addEventListener('storage', changed);
-		window.addEventListener('journal-change-v1', local);
+		window.addEventListener(SIGNAL, local);
 		window.addEventListener('online', resume);
 		document.addEventListener('visibilitychange', visible);
 		const timer = setInterval(resume, 30_000);
@@ -97,7 +97,7 @@ class CaptureOutbox {
 			this.active = false;
 			clearInterval(timer);
 			window.removeEventListener('storage', changed);
-			window.removeEventListener('journal-change-v1', local);
+			window.removeEventListener(SIGNAL, local);
 			window.removeEventListener('online', resume);
 			document.removeEventListener('visibilitychange', visible);
 		};

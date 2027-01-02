@@ -122,3 +122,12 @@ test('临时在被否决的型号前加入另一时刻，删除后仍尊重原�
 	assert.ok(next.seen.includes(key));
 	assert.equal(capture(raw, now, null, [key]).title, raw);
 });
+
+test('明确提醒覆盖日历默认截止日，采用用户的缺省时刻',()=>{
+	const exact=capture('明天下午三点提醒我取眼镜',now,'2027-01-02');
+	assert.deepEqual([exact.title,exact.due_date,exact.due_time,exact.remind_at],['取眼镜',null,null,'2026-12-31T15:00']);
+	assert.equal(capture('明天提醒我取眼镜',now,null,[],true,'08:10').remind_at,'2026-12-31T08:10');
+	assert.equal(capture('15分钟后提醒我出发',now).remind_at,'2026-12-30T18:15');
+	assert.match(capture('每周二提醒我取眼镜',now).warning,/单次/);
+	assert.match(capture('周五交电费，周三提醒我',now).warning,/分别/);
+});

@@ -4,6 +4,11 @@
 </script>
 
 <script lang="ts">
+	import CandyMark from '#lib/CandyMark.svelte';
+	import SimpleToday from '#lib/SimpleToday.svelte';
+	import { account, enabled } from '#lib/account.svelte.ts';
+	import { toast } from '#lib/toast.svelte.ts';
+	import type { Status } from '#lib/api.ts';
 	import Thinking from '#lib/Thinking.svelte';
 	import Sheet from '#lib/Sheet.svelte';
 	import { store } from '#lib/store.svelte.ts';
@@ -21,15 +26,21 @@
 	let liveText=$state(''), toolCount=$state(0), toolNames=$state<string[]>([]);
 	let activeRunId=$state('');
 	let steeringQueue=$state<{id:string;text:string}[]>([]);
-	let scroll: HTMLDivElement, thread: HTMLDivElement, editor: HTMLTextAreaElement;
+	let scroll: HTMLDivElement, thread: HTMLDivElement;
+	let editor = $state<HTMLTextAreaElement>();
 	let following = true, initialScrollDone = false;
 	let plansOpen = $state(false);
-	const prompts = ['今天有哪些待办？', '帮我复盘今天的日迹', '明天怎么安排？'];
-	let online = $state(true);
-	const commands = [
+	const simple = $derived(account.simple);
+	const details = $derived(!simple && enabled('details'));
+	// Choose the initial input once. A resized window or the soft keyboard must not interrupt a recording.
+	let typing = $state(!matchMedia('(pointer: coarse) and (max-width: 899px)').matches), online = $state(true);
+	const voiceFirst = $derived(simple && !typing && !input && enabled('voice') && assistantState?.enabled && online);
+	const example = $derived(enabled('reminders') ? '明天下午三点提醒我去取快递' : '帮我记一下，明天去取快递');
+	const prompts = $derived(['今天有哪些待办？', ...(enabled('time') ? ['帮我复盘今天的日迹'] : []), '明天怎么安排？']);
+	const commands = $derived([
 		['/new','开始新对话，保留历史'], ['/history','查看之前的对话'], ['/memory','查看和编辑长期记忆'],
 		['/plans','查看近期计划'], ['/compact','整理当前上下文'], ['/settings','助理设置'], ['/help','查看命令']
-	];
+	].filter(([name]) => (!simple && (name !== '/plans' || enabled('plans')) && (name !== '/compact' || details))));
 	let help=$state(false), historyOpen=$state(false);
 	let issue=$state('');
 	let thought=$state('');
@@ -40,7 +51,10 @@
 	let idleTimer:ReturnType<typeof setTimeout>|undefined;
 	let compactTimer:ReturnType<typeof setTimeout>|undefined;
 
-	const displayMessages=$derived([...messages.slice(boundary+1),...draftMessages]);
+	const displayMessages=$derived([...messages.slice(boundary+1),...draftMessages].filter(message =>
+		(details || message.meta?.event !== 'compacted') &&
+		(!simple || message.kind !== 'event' || ['approved','rejected','rolled_back'].includes(message.meta?.event))
+	));
 	const timeZone = $derived(assistantState?.time_zone ?? 'Asia/Shanghai');
 	const timeLabel=(iso:string)=>new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',timeZone}).format(new Date(iso));
 	const dayLabel=(iso:string)=>new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'short',timeZone}).format(new Date(iso));
@@ -101,23 +115,33 @@
 		following = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 24;
 	}
 
-	function usePrompt(prompt: string) {
+	async function usePrompt(prompt: string) {
+		typing = true;
 		input = prompt;
-		editor.focus();
+		await tick();
+		editor?.focus();
+	}
+
+	async function reviewMemory() {
+		const activity = assistantState?.settings.last_activity_at;
+		if (!mounted || !assistantState?.enabled || sending || busy || !activity ||
+			assistantState.settings.last_memory_review_activity_at === activity || Date.now() - Date.parse(activity) < 300_000) return;
+		try {
+			await api.assistantReviewMemory();
+			if (!sending && !busy) await refresh();
+		} catch { /* 后台整理失败不打断对话 */ }
 	}
 
 	function scheduleIdle() {
 		if (!mounted) return;
 		clearTimeout(idleTimer);
-		idleTimer=setTimeout(()=>{
-			if (!sending && !busy) void api.assistantReviewMemory().then(()=>refresh()).catch(()=>{});
-		},5*60_000);
+		idleTimer=setTimeout(reviewMemory,5*60_000);
 	}
 
 	function scheduleCompaction(activity:string|undefined) {
 		if (!mounted) return;
 		clearTimeout(compactTimer);
-		if(!activity)return;
+		if(!activity || assistantState?.settings.last_compacted_activity_at===activity)return;
 		const wait=Math.max(1000,30*60_000-(Date.now()-Date.parse(activity)));
 		compactTimer=setTimeout(async()=>{
 			try{const result=await api.assistantCompact(false);if(result.compacted)await refresh();}
@@ -141,7 +165,7 @@
 		window.addEventListener('online',onlineChange);window.addEventListener('offline',onlineChange);
 		void refresh().then(async()=>{
 			if (!mounted || streaming) return;
-			if(assistantState?.settings?.proactive_daily||assistantState?.settings?.proactive_review||assistantState?.settings?.proactive_weekly){
+			if(!simple && (assistantState?.settings?.proactive_daily || (enabled('time') && (assistantState?.settings?.proactive_review || assistantState?.settings?.proactive_weekly)))){
 				try{const result=await api.assistantProactive();if(result.generated)await refresh();}catch{}
 			}
 			const activity=assistantState?.settings?.last_activity_at;
@@ -149,7 +173,7 @@
 				try { await api.assistantCompact(false); await refresh(); } catch {}
 			}
 			scheduleCompaction(activity);
-			try { await api.assistantReviewMemory(); if (!sending && !busy) await refresh(); } catch {}
+			await reviewMemory();
 		});
 		scheduleIdle();
 		return ()=>{
@@ -231,8 +255,21 @@
 		} finally { busy=false; }
 	}
 
+	function offerUndo(undo: {id:string;status:Status;rev:number}, owner: string) {
+		const unchanged = () => {
+			const task = store.tasks[undo.id];
+			return account.id === owner && task?.rev === undo.rev && !task.deleted_at && task.status === 'done';
+		};
+		if (!unchanged()) return;
+		toast.show('已完成一项待办', () => {
+			if (unchanged()) store.edit(undo.id, {status:undo.status, completed_at:null});
+			else toast.show('待办已变动，请在清单中查看');
+		}, 10000);
+	}
+
 	async function run(path:string, body?:{message?:string;decision?:string;indices?:number[]}, approval?:AssistantApproval) {
 		++revision;
+		const owner = account.id;
 		streaming=true;
 		clearTimeout(retryTimer);
 		retryTimer=undefined;
@@ -270,7 +307,7 @@
 		}
 		try {
 			const response=await fetch('/api/assistant'+path,{
-				method:body ? 'POST' : 'GET', credentials:'same-origin', headers:{'Content-Type':'application/json',Accept:'text/event-stream'},
+				method:body ? 'POST' : 'GET', credentials:'same-origin', headers:{'Content-Type':'application/json',Accept:'text/event-stream','X-Candy-User':owner},
 				body:JSON.stringify(body), signal:subscription?.signal
 			});
 			// 读取状态和订阅之间可能刚好完成，直接在 finally 里获取最终结果。
@@ -288,7 +325,9 @@
 			if(!response.body)throw new Error('浏览器未收到流式响应');
 			const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
 			while(true){
-				const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});
+				const {done,value}=await reader.read();if(done)break;
+				if (account.id !== owner) { await reader.cancel(); return; }
+				buffer+=decoder.decode(value,{stream:true});
 				let end:number;while((end=buffer.indexOf('\n\n'))>=0){
 					const packet=buffer.slice(0,end);buffer=buffer.slice(end+2);
 					const event=packet.match(/(?:^|\n)event:[ \t]*([^\r\n]+)/)?.[1]?.trim();
@@ -312,6 +351,7 @@
 						if (payload.runId && payload.runId===lastMutation.runId && payload.count===lastMutation.count) continue;
 						lastMutation={runId:payload.runId,count:payload.count};
 						await syncChanges(payload.names ?? []);
+						if (payload.undo) offerUndo(payload.undo,owner);
 					}
 					if(event==='tool_error' || event==='rolled_back') {
 						issue=payload.message;
@@ -341,7 +381,8 @@
 						issue = '';
 					}
 					if (event === 'approval' || event === 'done' || event === 'error') activeRunId = '';
-					if(event==='error' && !payload.message)error='智能体请求失败';
+					if(event==='error' && (!payload.message || payload.code==='MODULE_DISABLED'))
+						error=payload.message || '助理暂时没能处理，请稍后重试';
 				}
 			}
 		} catch(e) {
@@ -358,8 +399,9 @@
 			streaming=false;
 			activeRunId='';
 			if (mounted && !retryTimer) await refresh();
+			if (simple && input) typing = true;
 			scheduleIdle();
-			scheduleCompaction(new Date().toISOString());
+			scheduleCompaction(assistantState?.settings.last_activity_at);
 		}
 	}
 
@@ -382,7 +424,7 @@
 	}
 
 	async function clearChat() {
-		if(!confirm('清空当前和历史对话并取消待审批改动？长期记忆、任务和日迹会保留。'))return;
+		if(!confirm('清空当前功能组合下的所有对话并取消待审批改动？长期记忆和已保存的数据会保留。'))return;
 		try{await api.assistantClear();await refresh();settingsOpen=false;}catch(e){error=errorText(e);}
 	}
 
@@ -390,16 +432,32 @@
 		approvalSelection[approval.id][index] = checked;
 	}
 
-	function onVoice(text:string){input=(input?input+' ':'')+text;}
+	function reply(message:AssistantMessage) {
+		if (simple && message.meta?.error &&
+			!/已自动执行|所选改动已执行|改动未写入|今天的 AI 次数/.test(message.content)) {
+			return '助理暂时没能处理这条消息。请先查看清单，再决定是否重试。';
+		}
+		return message.content;
+	}
+
+	function onVoice(text:string) {
+		input = (input ? input + ' ' : '') + text;
+		if (!simple) return;
+		if (canSend) void send();
+		else typing = true;
+	}
 </script>
 
 <svelte:head><title>AI 助理 · Candy</title></svelte:head>
 
-<div class="assistant-page stack">
+<div class="assistant-page stack" class:simple class:quiet={simple && !displayMessages.length && !sending}>
+	{#if simple}
+		<SimpleToday chatting={!!displayMessages.length || sending}/>
+	{:else}
 	<header class="head">
 		<h1 class="h1">AI 助理</h1>
 		<span class="spacer"></span>
-		{#if assistantState?.plans.length}
+		{#if enabled('plans') && assistantState?.plans.length}
 			<button class="filter-chip" onclick={()=>plansOpen=true}>近期计划 · {assistantState.plans.length}</button>
 		{/if}
 		<button class="icon-btn tap" aria-label="AI 设置" title="AI 设置" onclick={()=>settingsOpen=true}>
@@ -408,10 +466,11 @@
 			</svg>
 		</button>
 	</header>
+	{/if}
 	{#if historyOpen}
 		<Sheet title="之前的对话" close={()=>historyOpen=false} wide>
 			<div class="stack">
-				{#each messages.slice(0,Math.max(0,boundary)) as item (item.id)}
+				{#each messages.slice(0,Math.max(0,boundary)).filter(m=>details || m.meta?.event!=='compacted') as item (item.id)}
 					{#if item.kind==='new_thread'}<div class="date-divider">新对话</div>
 					{:else}
 						<div class="history">
@@ -429,18 +488,20 @@
 			dirty={memoryOpen && memoryDraft !== assistantState?.memory.content}>
 			<div class="settings">
 			{#if error}<div class="notice warn" role="alert">{error}</div>{/if}
-			<label class="switch-row"><span>显示工具详情</span><input type="checkbox" checked={!!assistantState?.settings?.show_tool_details} onchange={e=>setting('show_tool_details',e.currentTarget.checked)}/></label>
+			{#if details}<label class="switch-row"><span>显示工具详情</span><input type="checkbox" checked={!!assistantState?.settings?.show_tool_details} onchange={e=>setting('show_tool_details',e.currentTarget.checked)}/></label>{/if}
 			<label class="switch-row"><span>允许 AI 自动执行部分写入</span><input type="checkbox" checked={!!assistantState?.settings?.auto_execute} onchange={e=>setting('auto_execute',e.currentTarget.checked)}/></label>
-			<div class="setting-note">开启后可自动新增或修改待办、日迹和计划。删除、标签、分类、日迹设置及长期记忆仍需逐项审批。</div>
+			<div class="setting-note">开启后可自动新增或修改待办{enabled('time') ? '、日迹' : ''}{enabled('plans') ? '、计划' : ''}。{enabled('time')?'删除、标签、分类、日迹设置及长期记忆仍需逐项审批。':'删除及长期记忆仍需逐项审批。'}</div>
 			<label class="switch-row"><span>允许联网搜索与读取网页</span><input type="checkbox" checked={assistantState?.settings?.web_enabled!==0} onchange={e=>setting('web_enabled',e.currentTarget.checked)}/></label>
 			<div class="section-label">主动功能（打开助理时显示）</div>
 			<label class="switch-row"><span>每日重点</span><input type="checkbox" checked={!!assistantState?.settings?.proactive_daily} onchange={e=>setting('proactive_daily',e.currentTarget.checked)}/></label>
+			{#if enabled('time')}
 			<label class="switch-row"><span>日迹补填提示</span><input type="checkbox" checked={!!assistantState?.settings?.proactive_review} onchange={e=>setting('proactive_review',e.currentTarget.checked)}/></label>
 			<label class="switch-row"><span>每周回顾</span><input type="checkbox" checked={!!assistantState?.settings?.proactive_weekly} onchange={e=>setting('proactive_weekly',e.currentTarget.checked)}/></label>
+			{/if}
 			<div class="row wrap-row">
 				<button class="btn ghost sm" onclick={()=>{memoryDraft=assistantState?.memory.content??'';memoryOpen=!memoryOpen;}}>编辑长期记忆</button>
-				<button class="btn ghost sm" disabled={busy} onclick={compact}>整理上下文</button>
-				<button class="btn ghost sm" disabled={busy || sending} onclick={clearChat}>清空所有对话</button>
+				{#if details}<button class="btn ghost sm" disabled={busy} onclick={compact}>整理上下文</button>{/if}
+				<button class="btn ghost sm" disabled={busy || sending} onclick={clearChat}>清空本组对话</button>
 			</div>
 			{#if memoryOpen}
 				<label class="memory-editor">长期记忆
@@ -453,7 +514,7 @@
 			</div>
 		</Sheet>
 	{/if}
-	{#if plansOpen && assistantState}
+	{#if enabled('plans') && plansOpen && assistantState}
 		<Sheet title="近期计划" close={()=>plansOpen=false}>
 			{#each assistantState.plans as plan (plan.id)}
 				<div class="plan-row"><time>{plan.date} · {planTime(plan.start_min)}</time><span>{plan.title}</span><small>{plan.duration_min} 分钟</small></div>
@@ -464,10 +525,19 @@
 		<div class="thread stack" bind:this={thread} role="log" aria-label="对话">
 			{#if loading}
 				<div class="label empty">正在读取对话…</div>
+			{:else if !displayMessages.length && assistantState?.enabled && simple}
+				<section class="simple-welcome">
+					<div class="little-mark"><CandyMark/></div>
+					<h2>想记点什么？</h2>
+					<button class="example" onclick={()=>usePrompt(example)} disabled={!!input}>
+						<span>{example}</span>
+						<svg aria-hidden="true" width="18" height="18" fill="none" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 16 16 4M5 4h11v11"/></svg>
+					</button>
+				</section>
 			{:else if !displayMessages.length && assistantState?.enabled}
 				<section class="card welcome">
 					<h2 class="h2">今天想一起处理什么？</h2>
-					<div class="label">可以直接查询待办和日迹，改动前会请你确认。</div>
+					<div class="label">可以直接查询待办{enabled('time') ? '和日迹' : ''}，重要改动前会请你确认。</div>
 					{#each prompts as prompt}
 						<button disabled={!!input} onclick={()=>usePrompt(prompt)}>
 							{prompt}
@@ -479,22 +549,24 @@
 			{#each displayMessages as message,i (message.id)}
 				{@const approval = approvalFor(message)}
 				{#if i===0 || dateKey(message.created_at)!==dateKey(displayMessages[i-1].created_at)}
-					<div class="date-divider">{dayLabel(message.created_at)}</div>
+					{#if !simple || dateKey(message.created_at)!==store.today}
+						<div class="date-divider">{dayLabel(message.created_at)}</div>
+					{/if}
 				{/if}
 				{#if message.kind==='event'}
 					<div class="system-event">{message.content}<time>{timeLabel(message.created_at)}</time></div>
 				{:else}
 					<article class="card message" class:user={message.role==='user'}>
 						{#if message.role==='assistant'}
-							<div class="speaker">Candy <time>{timeLabel(message.created_at)}</time></div>
-							<div class="markdown">{@html renderAssistantMarkdown(message.content)}</div>
+							<div class="speaker">{#if simple}<span class="mini"><CandyMark/></span>{/if}Candy <time>{timeLabel(message.created_at)}</time></div>
+							<div class="markdown">{@html renderAssistantMarkdown(reply(message))}</div>
 						{:else}
 							<div class="plain">{message.content}</div>
-							<time>{timeLabel(message.created_at)}</time>
+							{#if !simple}<time>{timeLabel(message.created_at)}</time>{/if}
 						{/if}
 						{#if approval}
 							<section class="approval">
-								<h3>需要你审批 · {approval.actions.length} 项改动</h3>
+								<h3>{simple ? '请确认' : '需要你审批'} · {approval.actions.length} 项改动</h3>
 								{#each approval.actions as action,index}
 									<label class="action">
 										<input type="checkbox" disabled={busy || sending || !action.description?.trim()} checked={approvalSelection[approval.id]?.[index] ?? true}
@@ -520,8 +592,8 @@
 									</label>
 								{/each}
 								<div class="row wrap-row approval-actions">
-									<button class="btn ghost sm" disabled={busy || sending} onclick={()=>decide(approval,'reject')}>拒绝全部</button>
-									<button class="btn pink sm" disabled={busy || sending || !approvalSelection[approval.id]?.some(Boolean)} onclick={()=>decide(approval,'approve')}>批准所选并执行</button>
+									<button class="btn ghost sm" disabled={busy || sending} onclick={()=>decide(approval,'reject')}>{simple ? '不改了' : '拒绝全部'}</button>
+									<button class="btn pink sm" disabled={busy || sending || !approvalSelection[approval.id]?.some(Boolean)} onclick={()=>decide(approval,'approve')}>{simple ? '确认修改' : '批准所选并执行'}</button>
 								</div>
 							</section>
 						{/if}
@@ -530,13 +602,13 @@
 			{/each}
 			{#if sending}
 				<article class="card message">
-					<div class="speaker">Candy{#if thought}<Thinking text={thought}/>{/if}</div>
-					{#if issue}<div class="notice warn" role="status">{issue} 助理正在核对。</div>{/if}
+					<div class="speaker">Candy{#if details && thought}<Thinking text={thought}/>{/if}</div>
+					{#if issue}<div class="notice warn" role="status">{simple ? '正在核对，请稍等。' : issue + ' 助理正在核对。'}</div>{/if}
 					{#if liveText}
 						<div class="markdown">{@html renderAssistantMarkdown(liveText)}</div>
-					{:else if !thought}
+					{:else if !details || !thought}
 						<div class="label" role="status">
-							{#if toolCount && assistantState?.settings?.show_tool_details}
+							{#if details && toolCount && assistantState?.settings?.show_tool_details}
 								{toolNames.map(toolLabel).join('、') || '调用工具中'} · {toolCount} 次
 							{:else}
 								{toolCount ? '正在整理结果…' : '正在思考…'}
@@ -546,13 +618,15 @@
 				</article>
 			{/if}
 			{#if steeringQueue.length}
-				<div class="steering-queued" role="status">新指令已排队，当前步骤完成后接入
+				<div class="steering-queued" role="status">{simple ? '已收到补充' : '新指令已排队，当前步骤完成后接入'}
 					{#each steeringQueue as item}<span>{item.text}</span>{/each}
 				</div>
 			{/if}
 			{#if (error || connectionError) && !settingsOpen}<div class="notice warn" role="alert">{error || connectionError}</div>{/if}
 			{#if assistantState && !assistantState.enabled}
-				<div class="notice warn">AI 对话未启用。请在服务器 .env 中配置 DEEPSEEK_API_KEY 并重启 Candy。</div>
+				<div class="notice warn">助理还未启用，可以先去<a class="list-link" href="/">清单</a>记下事情。</div>
+			{:else if simple && !online}
+				<div class="notice warn">暂时没有网络，仍可在<a class="list-link" href="/">清单</a>中添加待办。</div>
 			{/if}
 		</div>
 	</div>
@@ -564,13 +638,29 @@
 			{/each}
 		</div>
 	{/if}
-	<div class="quick-entry composer">
-		<textarea bind:this={editor} bind:value={input} rows="1" placeholder={sending ? '输入新指令，当前步骤完成后接入…' : '发消息或输入 /'} oninput={()=>help=false} aria-label="给 AI 助理发消息"
+	<div class="quick-entry composer" class:texting={simple && !voiceFirst}>
+		{#if voiceFirst}
+			<VoiceInput mode="transcript" holdToSend disabled={busy || (sending && !activeRunId)} onTranscript={onVoice}/>
+			<button class="switch-input" aria-label="切换到文字" onclick={()=>usePrompt(input)}>
+				<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+					<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/>
+				</svg>
+			</button>
+		{:else}
+		{#if simple && enabled('voice') && assistantState?.enabled && online}
+			<button class="switch-input" aria-label="切换到语音" disabled={!!input} onclick={()=>typing=false}>
+				<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+					<rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6"/>
+				</svg>
+			</button>
+		{/if}
+		<textarea bind:this={editor} bind:value={input} rows="1" placeholder={simple ? '给 Candy 发消息…' : sending ? '输入新指令，当前步骤完成后接入…' : '发消息或输入 /'} oninput={()=>help=false} aria-label="给 AI 助理发消息"
 			onkeydown={e=>{if(e.key==='Escape'){help=false;if(matches.length)input='';}if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}}}></textarea>
-		<VoiceInput mode="transcript" onTranscript={onVoice}/>
+		{#if !simple && enabled('voice')}<VoiceInput mode="transcript" onTranscript={onVoice}/>{/if}
 		<button class="submit tap" aria-label={sending?'发送指令接管':'发送'} title={sending?'当前步骤完成后接入新指令':'发送'} disabled={!canSend} onclick={send}>
 			<svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
 		</button>
+		{/if}
 	</div>
 </div>
 
@@ -638,4 +728,46 @@
 	.steering-queued span { color: var(--ink); overflow-wrap: anywhere; }
 	.memory-editor { display: grid; gap: 6px; color: var(--muted); font-size: 13px; margin: 14px 0; }
 	.memory-editor textarea { width: 100%; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px; background: var(--soft); color: var(--ink); resize: vertical; font-size: 16px; line-height: 1.5; }
+	.simple {gap:14px;width:100%;max-width:740px;margin:0 auto}
+	.simple .thread {gap:14px;padding:4px 2px 8px;min-height:100%;justify-content:flex-end;justify-content:safe flex-end}
+	.simple .message {font-size:17px;line-height:1.6;width:fit-content;max-width:min(94%,560px);border-radius:20px 20px 20px 5px;padding:13px 17px}
+	.simple .message.user {max-width:86%;border-radius:20px 20px 5px 20px;background:var(--pink);color:var(--on-pink);border:none;align-items:end}
+	.simple .plain, .simple .markdown :global(p) {text-wrap:pretty}
+	.simple .speaker {font-size:14px;color:var(--ink);gap:6px}
+	.simple .mini {display:block;width:26px;margin-left:-3px}
+	.simple .message time {color:color-mix(in srgb,currentColor 68%, transparent);font-weight:400;font-size:12px}
+	.simple .speaker time {margin-left:4px}
+	.simple .action, .simple .btn { font-size: 16px; min-height: 44px; }
+	.simple.quiet .thread {justify-content:center;justify-content:safe center}
+	.simple-welcome {padding:8px;text-align:center}
+	.little-mark {width:70px;margin:0 auto 10px}
+	.simple-welcome h2 {font-size:23px;font-weight:550;margin:0 0 18px}
+	.example {display:inline-flex;align-items:center;text-align:left;gap:10px;padding:13px 17px;border-radius:24px;background:var(--card);font-size:16px;color:var(--ink)}
+	.example svg { flex:none;color:var(--pink-ink) }
+	.switch-input {width:54px;height:54px;display:grid;place-items:center;background:var(--card);border-radius:50%;flex:none}
+	.list-link {text-decoration:underline;padding:0 4px}
+	.simple .composer {min-height:58px;gap:10px}
+	.texting {background:var(--card);border:1px solid var(--line);padding:6px;border-radius:30px}
+	.texting:focus-within {border-color:var(--pink)}
+	.texting .switch-input {width:44px;height:44px;color:var(--ink)}
+	.texting .switch-input:disabled {opacity:.4}
+	.texting textarea {background:transparent;min-height:44px;border:none;padding:10px 0;font-size:17px}
+	.texting textarea:first-child {padding-left:14px}
+	.texting .submit {width:44px;height:44px}
+	@media (min-width:900px) {
+		.simple {gap:24px}
+		.simple .thread {padding:6px 8px;gap:20px}
+		.simple .message {padding:15px 20px}
+		.simple-welcome {padding:12px 0 22px}
+		.simple-welcome h2 {font-size:26px}
+		.simple .texting {padding:9px;border-radius:32px}
+		.simple .texting textarea {font-size:18px}
+		.switch-input:enabled:hover {background:var(--soft)}
+	}
+	@media (max-height:640px) {
+		.simple {gap:8px}
+		.little-mark {display:none}
+		.simple-welcome {padding-block:0}
+		.simple-welcome h2 {font-size:18px;margin-bottom:8px}
+	}
 </style>

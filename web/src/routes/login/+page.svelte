@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { api, errorText } from '#lib/api.ts';
-	import { store } from '#lib/store.svelte.ts';
+	const token = $derived(page.url.hash.slice(1));
+	let username = $state('');
 
 	let password = $state('');
 	let err = $state('');
@@ -12,8 +13,9 @@
 		busy = true;
 		err = '';
 		try {
-			await api.login(password);
-			await goto('/');
+			if (token) await api.register(username.trim(), password, token);
+			else await api.login(password,username);
+			location.replace('/');
 		} catch (e) {
 			err = errorText(e);
 		} finally {
@@ -21,10 +23,6 @@
 		}
 	}
 
-	// 到登录页说明会话失效：清掉上一次的本地数据，避免串号
-	$effect(() => {
-		if (store.pending === 0) store.reset();
-	});
 </script>
 
 <svelte:head><title>登录 · Candy</title></svelte:head>
@@ -32,12 +30,15 @@
 <div class="wrap">
 	<div class="card box">
 		<div class="logo">Candy</div>
-		<div class="label">输入密码进入你的待办</div>
+		<div class="label">{token ? '欢迎加入 Candy，设置你的账号' : '登录你的待办清单'}</div>
 		<div class="field">
-			<input type="password" data-testid="password" placeholder="密码" bind:value={password} onkeydown={(e) => e.key === 'Enter' && submit()} autocomplete="current-password" />
+			<input aria-label="用户名" data-testid="username" placeholder={token?'用户名':'用户名（原账号可留空）'} bind:value={username} autocomplete="username" />
+		</div>
+		<div class="field">
+			<input type="password" data-testid="password" placeholder={token?'至少 8 位密码':'密码'} bind:value={password} onkeydown={(e) => e.key === 'Enter' && submit()} autocomplete={token?'new-password':'current-password'} />
 		</div>
 		{#if err}<div class="notice warn">{err}</div>{/if}
-		<button class="btn pink block" data-testid="login-submit" disabled={!password || busy} onclick={submit}>{busy ? '登录中…' : '登录'}</button>
+		<button class="btn pink block" data-testid="login-submit" disabled={!password || busy || (!!token && (!username.trim() || password.length < 8))} onclick={submit}>{busy ? '请稍候…' : token?'接受邀请':'登录'}</button>
 	</div>
 </div>
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { scoped,known,applyProfile,observeProfile } from '#lib/account.svelte.ts';
 	import { onMount, tick } from 'svelte';
 	import QuickEntry from '#lib/QuickEntry.svelte';
 	import { api, type Task } from '#lib/api.ts';
@@ -20,7 +21,7 @@
 	const app = (window as Window & { candy?: Desktop }).candy;
 	const serverName = app?.server ? new URL(app.server).host : location.host;
 	const defaults = { tray: 'T1', scope: '全部', smart: true, remember: true, scrollbar: '糖果粉' };
-	const prefKey = 'candy-desktop';
+	const prefKey = scoped('candy-desktop');
 	let prefs = $state({ ...defaults, ...JSON.parse(localStorage.getItem(prefKey) ?? '{}') });
 	let startup = $state(app?.auto ?? false);
 	let settings = $state(false),
@@ -30,11 +31,13 @@
 	let expanded = $state<Record<string, boolean>>({});
 	let entry = $state<QuickEntry>()!,
 		searchInput = $state<HTMLInputElement>()!;
+	let username = $state('');
 	let password = $state(''),
 		error = $state(''),
 		busy = $state(false);
-	const connectedKey = 'candy-desktop-connected';
-	let verified = $state(!app || localStorage.getItem(connectedKey) === '1');
+	const connectedKey = scoped('candy-desktop-connected');
+	let verified = $state(false);
+	let stop: (()=>void) | undefined;
 	const locked = $derived(store.error === '登录已过期');
 	const roots = $derived(store.roots(false));
 	const count = (tier: number) => roots.filter((t) => t.tier === tier).length;
@@ -127,29 +130,33 @@
 			if (locked) document.querySelector<HTMLInputElement>('input[type=password]')?.focus();
 			else entry?.focus();
 		}
-		store.refresh();
+		if(verified) store.refresh();
 	}
-	async function connect() {
+	async function connect(offline=true) {
 		error = '';
 		try {
-			await api.me();
+			if(!applyProfile(await api.me())) return;
+			stop ??= store.init();
 			localStorage.setItem(connectedKey, '1');
 			verified = true;
 			await show();
 		} catch (e) {
-			error = (e as Error).message;
+			if ((e as {status:number}).status===401) store.error='登录已过期';
+			else if ((e as {status:number}).status===0 && offline && known()) {
+				stop ??= store.init(); verified=true; await show();
+			} else error = (e as Error).message;
 		}
 	}
 	onMount(() => {
-		const stop = store.init();
+		window.addEventListener('storage',observeProfile);
 		const unsubscribe = app?.onShow(show);
 		const unhide = app?.onHide(() => {
 			if (!prefs.remember) entry?.clear();
 		});
-		if (verified) void show();
-		else void connect();
+		void connect();
 		return () => {
-			stop();
+			window.removeEventListener('storage',observeProfile);
+			stop?.();
 			unsubscribe?.();
 			unhide?.();
 		};
@@ -157,12 +164,14 @@
 	async function login() {
 		if (!password || busy) return;
 		busy = true;
+		verified=false;
+		stop?.();
+		stop=undefined;
 		try {
-			await api.login(password);
+			await api.login(password,username);
 			password = error = '';
 			store.error = '';
-			void store.sync();
-			await connect();
+			await connect(false);
 		} catch (e) {
 			error = (e as Error).message;
 		} finally {
@@ -267,6 +276,7 @@
 			}}
 		>
 			<p>登录到 {serverName}</p>
+			<input aria-label="用户名" placeholder="用户名（原账号可留空）" bind:value={username} autocomplete="username" />
 			<input type="password" placeholder="Candy 密码" bind:value={password} autocomplete="current-password" />
 			<button class="btn pink block" disabled={busy}>登录</button>
 			{#if error}<p>{error}</p>{/if}
@@ -274,7 +284,7 @@
 		</form>
 	{:else if !verified}
 		<p>{error || '正在连接…'}</p>
-		<button onclick={connect}>重试</button>
+		<button onclick={()=>connect(false)}>重试</button>
 		{#if app}<button onclick={app.configure}>更换服务器</button>{/if}
 	{:else}
 		<section hidden={settings}>

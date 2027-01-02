@@ -4,12 +4,14 @@ import { req, type Task } from './api.ts';
 import { store } from './store.svelte.ts';
 import { toast } from './toast.svelte.ts';
 
+type Title = HTMLInputElement | HTMLTextAreaElement;
+
 export async function focusTitle(id: string, at = Infinity) {
 	await tick();
-	const el = document.querySelector<HTMLInputElement>('input[data-tid="' + id + '"]');
+	const el = document.querySelector<Title>('[data-tid="' + id + '"]');
 	if (el) place(el, at);
 }
-function place(el: HTMLInputElement, at: number) {
+function place(el: Title, at: number) {
 	el.focus();
 	const pos = Math.min(el.value.length, at);
 	el.setSelectionRange(pos, pos);
@@ -17,7 +19,7 @@ function place(el: HTMLInputElement, at: number) {
 }
 
 // 当前 DOM 已排除折叠分支和只读区。草稿失焦会移除自身，先确定目标。
-export function navigate(e: KeyboardEvent, el: HTMLInputElement) {
+export function navigate(e: KeyboardEvent, el: Title) {
 	if (
 		!e.key.startsWith('Arrow') ||
 		e.shiftKey ||
@@ -35,7 +37,7 @@ export function navigate(e: KeyboardEvent, el: HTMLInputElement) {
 		place(el, boundary);
 	} else {
 		const rows = Array.from(
-			document.querySelectorAll<HTMLInputElement>('input[data-tid],input[data-testid="draft"]')
+			document.querySelectorAll<Title>('[data-tid],input[data-testid="draft"]')
 		);
 		const target = rows[rows.indexOf(el) + (forward ? 1 : -1)];
 		if (target) place(target, e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 0 : Infinity);

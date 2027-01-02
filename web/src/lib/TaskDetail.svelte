@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { enabled } from './account.svelte.ts';
 	import Note from './Note.svelte';
 	let editor=$state<Note>()!, title=$state<HTMLTextAreaElement>()!, caret=0;
 	// 任务详情内容：父级链条、状态、Tier / 标记、子任务、时间戳。弹层和独立页面共用。
@@ -32,7 +33,7 @@
 	function setStatus(v: string) {
 		if (v === t.status) return;
 		if (v === 'done') {
-			toast.show(t.parent_id ? '已完成' : '已放进糖果罐 🍬', store.complete(id));
+			toast.show(t.parent_id || !enabled('jar') ? '已完成' : '已放进糖果罐 🍬', store.complete(id));
 			return;
 		}
 		store.edit(id, { status: v as never, completed_at: null });
@@ -111,6 +112,24 @@
 			</div>
 		</section>
 
+		<details open={!!(t.planned_date || (enabled('reminders') && t.remind_at))}>
+			<summary>{enabled('reminders') ? '安排与提醒' : '安排日期'}</summary>
+			<label class="label" for="task-day">安排日期</label>
+			<div class="due-edit">
+				<input id="task-day" type="date" max="9999-12-31" value={t.planned_date ?? ''}
+					onchange={e=>{if(e.currentTarget.reportValidity()) store.edit(id,{planned_date:e.currentTarget.value||null})}}/>
+				{#if t.planned_date}<button class="clear-date" onclick={()=>store.edit(id,{planned_date:null})}>清除安排</button>{/if}
+			</div>
+			{#if enabled('reminders')}
+				<label class="label" for="task-reminder">提醒时间 · {store.timeZone}</label>
+				<div class="due-edit">
+					<input id="task-reminder" type="datetime-local" max="9999-12-31T23:59" value={t.remind_at ?? ''}
+						onchange={e=>{if(e.currentTarget.reportValidity()) store.edit(id,{remind_at:e.currentTarget.value||null})}}/>
+					{#if t.remind_at}<button class="clear-date" onclick={()=>store.edit(id,{remind_at:null})}>清除提醒</button>{/if}
+				</div>
+				<p class="label">指定提醒时间后不会再提前通知。请在设置里开启本机通知。</p>
+			{/if}
+		</details>
 		<section>
 			<span class="label">子任务 {kids.length || ''}</span>
 			{#each kids as k (k.id)}
@@ -160,6 +179,9 @@
 	.chip { height: 40px; padding: 0 16px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); font-size: 14px; color: var(--muted); transition: color var(--dur-fast), background-color var(--dur-fast), border-color var(--dur-fast); }
 	.chip.on { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
 	.chip.done.on { background: var(--pink); border-color: var(--pink); color: var(--on-pink); }
+	summary { cursor:pointer; padding:10px 0; font-size:15px }
+	details label {display:block;margin:8px 0}
+	details .clear-date {flex:none}
 	.due-edit { display: flex; align-items: center; gap: 8px; }
 	.due-edit input { min-width: 0; min-height: 44px; width: min(100%, 240px); padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--soft); color: var(--ink); font-size: 15px; }
 	.clear-date { min-height: 44px; padding: 0 10px; color: var(--muted); font-size: 14px; }

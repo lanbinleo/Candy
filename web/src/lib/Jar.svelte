@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { scoped } from '#lib/account.svelte.ts';
 	// 糖果罐物理：matter-js 刚体，糖果逐颗掉入、堆叠、静止后停掉渲染循环
 	// 性能：静止后缓存摆位（再次进入直接复用，不重跑模拟）；画布离开视口或页面隐藏时暂停
 	import Matter from 'matter-js';
@@ -9,7 +10,7 @@
 
 	const W = 240;
 	const H = 300;
-	const LAYOUT_KEY = 'candy-jar-layout';
+	const LAYOUT_KEY = scoped('candy-jar-layout');
 	const MAX = 80;
 
 	const COLORS: Record<string, string> = { '1': '#ffb3d9', '2': '#ffcfa0', '3': '#b6e8ae', '4': '#b3d9ff', other: '#d6c2f7' };

@@ -1,8 +1,12 @@
 // 首屏和后续主题切换都从 data-theme 同步浏览器外观与主屏幕安装信息。
 (function () {
 	var m = null;
-	try { m = localStorage.getItem('candy-theme'); } catch (e) {}
-	var dark = m === 'dark' || (m !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+	try {
+		var profile = JSON.parse(localStorage.getItem('candy:profile') || 'null');
+		var prefix = profile && profile.id !== 'owner' ? 'member:' + profile.id + ':' : '';
+		m = localStorage.getItem(prefix + 'candy-theme');
+	} catch (e) {}
+	var dark = m === 'dark' || (m !== 'light' && (window.__candySystemDark ?? matchMedia('(prefers-color-scheme: dark)').matches));
 	var root = document.documentElement;
 	root.dataset.theme = dark ? 'dark' : 'light';
 

@@ -47,7 +47,8 @@ export function capture(
 	clock: { today: string; time: string },
 	selected: string | null = null,
 	ignored: string[] = [],
-	smart = true
+	smart = true,
+	defaultReminder:string|null = '09:00'
 ) {
 	const tags: { key: string; label: string; start: number; end: number }[] = [];
 	const seen: string[] = [];
@@ -113,11 +114,29 @@ export function capture(
 			}
 		}
 	}
+	// An explicit reminder must never become a deadline with an earlier notification.
+	let remind_at:string|null=null;
+	let warning='';
+	const marker=smart && /提醒我/.exec(raw);
+	if (smart && /每(?:个)?(?:天|周|日|星期|月|年)|定期提醒/.test(raw) && /提醒/.test(raw)) {
+		warning='暂时只支持单次提醒，请写一个具体日期。';
+	} else if (marker) {
+		if (!defaultReminder) warning='请先在设置里开启待办提醒。';
+		else if (!due_date || (!tags.some(t=>/^(date|offset|time):/.test(t.key)) && !selected))
+			warning='请写明提醒日期或时间。';
+		else if (/(?:截止|最晚|之前|[，,。].*(?:周|明天|今天|后天|星期))/.test(raw))
+			warning='请分别填写截止和提醒时间，也可以让助理帮忙。';
+		else if (take(marker, '提醒 ' + (due_time ?? defaultReminder), 'reminder')) {
+			remind_at=due_date+'T'+(due_time??defaultReminder);
+			due_date=null;
+			due_time=null;
+		} else warning='取消提醒后，请删去“提醒我”再保存。';
+	}
 	let title = raw;
 	for (const tag of [...tags].sort((a, b) => b.start - a.start)) {
 		const left = title.slice(0, tag.start),
 			right = title.slice(tag.end);
 		title = left + (/\s$/.test(left) ? right.trimStart() : right);
 	}
-	return { title: title.trim(), tier, due_date, due_time, tags: tags.sort((a, b) => a.start - b.start), seen };
+	return { title: title.trim(), tier, due_date, due_time, remind_at, warning, tags: tags.sort((a, b) => a.start - b.start), seen };
 }

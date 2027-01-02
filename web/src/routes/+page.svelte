@@ -1,4 +1,5 @@
 <script lang="ts">
+	import {account,enabled} from '#lib/account.svelte.ts';
 	import TaskNode from '#lib/TaskNode.svelte';
 	import TodoCalendar, { type CalendarView } from '#lib/TodoCalendar.svelte';
 	import QuickEntry from '#lib/QuickEntry.svelte';
@@ -39,12 +40,12 @@
 
 </script>
 
-<div class="stack page">
+<div class="stack page" class:simple={account.simple}>
 	<header class="head">
-		<h1 class="h1">待办</h1>
+		<h1 class="h1">{account.simple?'清单':'待办'}</h1>
 		<span class="label date">{new Date(day + 'T12:00:00Z').toLocaleDateString('zh-CN', { timeZone: 'UTC', month: 'long', day: 'numeric', weekday: 'short' })}</span>
 		<span class="spacer"></span>
-		{#if view === 'list'}
+		{#if view === 'list' && (!account.simple || store.live.some(t=>t.parent_id))}
 			<button class="icon-btn fold" data-testid="toggle-kids" onclick={toggleKids} aria-label={ui.hideKids ? '展开所有子项' : '收起所有子项'} title={ui.hideKids ? '展开所有子项' : '收起所有子项'}>
 				<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 					{#if ui.hideKids}<path d="M4 6h16" /><path d="M7 12h10" /><path d="M10 18h4" />
@@ -52,11 +53,21 @@
 				</svg>
 			</button>
 		{/if}
-		<div class="seg views" role="group" aria-label="待办视图">
+		{#if account.simple}
+			<label class="calendar">
+				<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18"/></svg>
+				{view==='list'?'日历':views.find(v=>v[0]===view)?.[1]}
+				<select aria-label="待办视图" value={view} onchange={e=>switchView(e.currentTarget.value as typeof view)}>
+					{#each views as [key,label]}<option value={key}>{label}</option>{/each}
+				</select>
+			</label>
+		{:else}
+		<div class="seg views"  role="group" aria-label="待办视图">
 			{#each views as [key, label]}
 				<button aria-pressed={view === key} onclick={() => switchView(key)}>{label}</button>
 			{/each}
 		</div>
+		{/if}
 	</header>
 
 	<QuickEntry {placeholder} date={view !== 'list' ? calendarSelected : null} />
@@ -75,7 +86,7 @@
 		{#if !active.length && !delayed.length && !today.length}
 			<div class="card empty">
 				<div class="big">🍬</div>
-				<div class="label">没有待办，去罐子里看看战绩吧</div>
+				<div class="label">{enabled('jar')?'没有待办，去罐子里看看战绩吧':'还没有待办，在上面记一件事吧'}</div>
 			</div>
 		{/if}
 
@@ -87,7 +98,7 @@
 
 		{#if delayed.length}
 			<section class="card">
-				{@render fold('Delayed', delayed.length, showDelayed, () => (showDelayed = !showDelayed))}
+				{@render fold(account.simple?'已延期':'Delayed', delayed.length, showDelayed, () => (showDelayed = !showDelayed))}
 				{#if showDelayed}
 					{@render tierGroups(delayed)}
 				{/if}
@@ -130,6 +141,29 @@
 
 
 <style>
+	.simple {max-width:740px;margin:0 auto;gap:14px}
+	.simple .head {padding:6px 4px}
+	.simple .h1 {font-weight:600;font-size:26px}
+	.simple .date {color:color-mix(in srgb,var(--ink) 66%,var(--bg))}
+	.calendar {position:relative;display:flex;align-items:center;gap:7px;padding:0 16px;min-height:44px;border-radius:24px;background:var(--card);font-size:16px}
+	.calendar select {position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;font-size:16px}
+	.calendar:focus-within {outline:2px solid var(--pink-ink)}
+	.simple .card[data-testid=todo-card] {padding-block:6px}
+	.simple .card :global(.task.top-level) {border-bottom:1px solid var(--line);padding-block:6px}
+	.simple .card :global([data-sort-tier]:last-child .task.top-level:last-child),
+	.simple .card[data-testid=today-done] :global(.task.top-level:last-child) {border-bottom:0}
+	.simple .card :global(.capsule) {background:transparent;padding-inline-end:0}
+	.simple .card :global(.row) {--task-inset:0px;--task-fold:18px}
+	.simple .card:not(:has(:global(.fold-btn))) :global(.row) {--task-fold:0px}
+	.simple .card :global(.open) {opacity:.8}
+	.simple .card :global(.meta) {color:color-mix(in srgb,var(--ink) 68%,var(--card));font-size:14px}
+	.simple .card :global(.tier) {font-size:13px}
+	.simple .card :global(.grip:disabled) {display:none}
+	.simple .card :global(.row:has(.tier)) {flex-wrap:wrap}
+	@media(max-width:540px) {
+		.simple .card :global(.row:has(.tier) .meta) {order:1;width:100%;padding-left:calc(var(--task-fold) + var(--task-check) + 2 * var(--task-gap));margin-top:-2px;padding-bottom:5px}
+		.simple .card :global(.row:has(.tier)) {row-gap:0}
+	}
 	.head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 0; }
 	.head .date { margin-top: 4px; }
 	.head .fold { width: 36px; height: 36px; background: transparent; }

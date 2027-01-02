@@ -10,19 +10,24 @@ self.addEventListener('install', (e) => {
 			const manifest = await res.json();
 			if (VERSION !== 'candy-shell-' + manifest.build || !Array.isArray(manifest.files)) throw new Error('离线资源版本不一致');
 			const c = await caches.open(VERSION);
-			// Only activate a complete shell. Existing tabs can finish using the previous build.
+			// Never leave a pre-push worker active behind an open Candy tab.
 			await c.addAll(manifest.files.map(path => new Request(path, { cache: 'reload' })));
+			await self.skipWaiting();
 		})()
 	);
 });
 
-self.addEventListener('activate', (e) => {
-	e.waitUntil(
-		caches
-			.keys()
-			.then((ks) => Promise.all(ks.filter((k) => k !== VERSION && /^(candy-v\d+$|candy-shell-)/.test(k)).map((k) => caches.delete(k))))
-			.then(() => self.clients.claim())
-	);
+self.addEventListener('activate', event => {
+	event.waitUntil((async () => {
+		// Keep the previous application's immutable chunks available to open tabs.
+		const prior = (await caches.keys()).filter(k => k !== VERSION && /^(candy-v\d+$|candy-shell-)/.test(k));
+		await Promise.all(prior.slice(0,-1).map(k => caches.delete(k)));
+		await self.clients.claim();
+	})());
+});
+
+self.addEventListener('message', event => {
+	if (event.data === 'candy-push-ready') event.ports[0]?.postMessage('candy-push-v1');
 });
 
 self.addEventListener('fetch', (e) => {
@@ -38,5 +43,67 @@ self.addEventListener('fetch', (e) => {
 		return;
 	}
 
-	e.respondWith(caches.open(VERSION).then(async cache => (await cache.match(req)) || fetch(req)));
+	e.respondWith(caches.open(VERSION).then(async cache => {
+		const match = await cache.match(req);
+		if (match) return match;
+		if (url.pathname.startsWith('/_app/immutable/')) {
+			for (const key of await caches.keys()) {
+				if (key !== VERSION && key.startsWith('candy-shell-')) {
+					const old = await caches.match(req, {cacheName:key});
+					if (old) return old;
+				}
+			}
+		}
+		return fetch(req);
+	}));
+});
+
+// 系统可能在用户切换账号之后才投递通知。展示和点击都必须重新验证会话，
+// 不在推送负载、缓存或 notification.data 中保存待办内容和跳转地址。
+async function loadReminder(id) {
+	if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) return null;
+	try {
+		const res = await fetch('/api/push/events/' + id, {
+			cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(4500)
+		});
+		return res.ok ? await res.json() : null;
+	} catch {
+		return null;
+	}
+}
+
+self.addEventListener('push', event => {
+	event.waitUntil((async () => {
+		let id;
+		try { id = event.data?.json()?.id; } catch {}
+		const item = await loadReminder(id);
+		// userVisibleOnly 要求每个 push 事件都展示通知；失效或离线时不显示私人内容。
+		let status = 'failed';
+		try {
+			await self.registration.showNotification(item?.title || 'Candy', {
+				body: item?.body || '打开 Candy 查看最新清单',
+				icon: '/icon-192.png',
+				tag: item ? 'candy-' + id : 'candy-refresh',
+				data: { id }
+			});
+			status = item ? 'shown' : 'fallback';
+		} finally {
+			// The browser accepted the notification. This does not imply the user saw it.
+			if (typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id)) {
+				await fetch('/api/push/events/'+id+'/receipt', {
+					method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+					body:JSON.stringify({status}),signal:AbortSignal.timeout(4500)
+				}).catch(()=>{});
+			}
+		}
+	})());
+});
+
+self.addEventListener('notificationclick', event => {
+	event.notification.close();
+	event.waitUntil((async () => {
+		const item = await loadReminder(event.notification.data?.id);
+		const target = item?.task && /^[\w-]{1,64}$/.test(item.task) ? '/task/' + item.task : '/';
+		await self.clients.openWindow(new URL(target, self.location.origin).href);
+	})());
 });

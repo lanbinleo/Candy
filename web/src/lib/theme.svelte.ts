@@ -1,9 +1,14 @@
+import { scoped } from '#lib/account.svelte.ts';
 // 日夜间主题：跟随系统 / 浅色 / 深色。选择存在 localStorage；
 // theme-init.js 在首屏前应用同一偏好，并将 data-theme 同步给浏览器和 PWA。
 export type ThemeMode = 'system' | 'light' | 'dark';
-const KEY = 'candy-theme';
+const KEY = scoped('candy-theme');
 
 const media = typeof matchMedia === 'undefined' ? null : matchMedia('(prefers-color-scheme: dark)');
+function systemDark() {
+	const native = (window as Window & {__candySystemDark?:boolean|null}).__candySystemDark;
+	return native ?? (typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: dark)').matches);
+}
 const stored = (): ThemeMode => {
 	try {
 		const v = localStorage.getItem(KEY);
@@ -14,7 +19,8 @@ const stored = (): ThemeMode => {
 export const theme = $state({ mode: stored(), dark: false });
 
 function apply(animate: boolean) {
-	const dark = theme.mode === 'dark' || (theme.mode === 'system' && !!media?.matches);
+	const dark = theme.mode === 'dark' || (theme.mode === 'system' && systemDark());
+	if (animate && theme.dark === dark) return;
 	theme.dark = dark;
 	const root = document.documentElement;
 	if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -39,7 +45,15 @@ export const toggleTheme = () => setTheme(theme.dark ? 'light' : 'dark');
 
 if (typeof document !== 'undefined') {
 	apply(false);
-	media?.addEventListener('change', () => { if (theme.mode === 'system') apply(true); });
+	const refresh = () => { if (theme.mode === 'system') apply(true); };
+	if (media?.addEventListener) media.addEventListener('change', refresh);
+	else media?.addListener(refresh);
+	// A suspended PWA or hidden WebKit view may miss a media change.
+	window.addEventListener('pageshow',refresh);
+	window.addEventListener('focus',refresh);
+	window.addEventListener('candy-show',refresh);
+	window.addEventListener('candy-system-theme',refresh);
+	document.addEventListener('visibilitychange',()=>{ if(!document.hidden) refresh(); });
 	// 其他标签页改了主题
 	window.addEventListener('storage', (e) => { if (e.key === KEY) { theme.mode = stored(); apply(true); } });
 }
