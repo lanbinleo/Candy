@@ -45,6 +45,6 @@
 		startup:enabled=>send('startup',{enabled}),
 		onShow:fn=>subscribe('candy-show',fn),
 		onHide:fn=>subscribe('candy-hide',fn),
-		request:(path,init)=>call('request',{path,method:init.method,body:init.body})
+		request:(path,init)=>call('request',{path,method:init.method,body:init.body,user:init.headers?.['X-Candy-User']})
 	});
 })();

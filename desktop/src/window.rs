@@ -70,6 +70,87 @@ fn eval(view: &WebView, script: &str) {
     view.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
 }
 
+// Hidden WebKit views can miss a change in the desktop's appearance. Read the
+// portal asynchronously on first load and listen for changes without polling.
+fn follow_appearance(view: &WebView) {
+    const SERVICE: &str = "org.freedesktop.portal.Desktop";
+    const PATH: &str = "/org/freedesktop/portal/desktop";
+    const SETTINGS: &str = "org.freedesktop.portal.Settings";
+    const APPEARANCE: &str = "org.freedesktop.appearance";
+    let weak = view.downgrade();
+    gio::bus_get(
+        gio::BusType::Session,
+        None::<&gio::Cancellable>,
+        move |result| {
+            let (Ok(bus), Some(view)) = (result, weak.upgrade()) else {
+                return;
+            };
+            let apply = move |value: glib::Variant| {
+                let Some(view) = weak.upgrade() else { return };
+                // 0 means no preference. Let WebKit decide in that case.
+                let dark = match value.get::<u32>() {
+                    Some(1) => "true",
+                    Some(2) => "false",
+                    _ => "null",
+                };
+                let update = format!(
+                    "window.__candySystemDark={dark};window.dispatchEvent(new Event('candy-system-theme'))"
+                );
+                eval(&view, &update);
+            };
+            let update = apply.clone();
+            let subscription = bus.signal_subscribe(
+                Some(SERVICE),
+                Some(SETTINGS),
+                Some("SettingChanged"),
+                Some(PATH),
+                Some(APPEARANCE),
+                gio::DBusSignalFlags::NONE,
+                move |_, _, _, _, _, args| {
+                    if let Some((_, key, value)) = args.get::<(String, String, glib::Variant)>() {
+                        if key == "color-scheme" {
+                            update(value);
+                        }
+                    }
+                },
+            );
+            let connection = bus.clone();
+            let subscription = std::cell::Cell::new(Some(subscription));
+            view.connect_destroy(move |_| {
+                if let Some(id) = subscription.take() {
+                    connection.signal_unsubscribe(id);
+                }
+            });
+            let read = move || {
+                let apply = apply.clone();
+                bus.call(
+                    Some(SERVICE),
+                    PATH,
+                    SETTINGS,
+                    "ReadOne",
+                    Some(&(APPEARANCE, "color-scheme").to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    1500,
+                    None::<&gio::Cancellable>,
+                    move |reply| {
+                        if let Some((value,)) = reply.ok().and_then(|v| v.get::<(glib::Variant,)>())
+                        {
+                            apply(value);
+                        }
+                    },
+                );
+            };
+            read();
+            view.connect_load_changed(move |_, event| {
+                if event == webkit2gtk::LoadEvent::Finished {
+                    read();
+                }
+            });
+        },
+    );
+}
+
 pub fn hide(window: &gtk::Window, view: &WebView) {
     if window.is_visible() {
         window.hide();
@@ -240,6 +321,7 @@ pub fn create(
         .user_content_manager(&content)
         .is_controlled_by_automation(automation)
         .build();
+    follow_appearance(&view);
     let backend = crate::origin(&root).map(|address| Backend::new(address, &root));
     let state = Rc::new(RefCell::new(State {
         backend,

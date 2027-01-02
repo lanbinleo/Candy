@@ -67,6 +67,14 @@ impl Backend {
             return callback(0, String::new());
         };
         msg.set_flags(soup::MessageFlags::NO_REDIRECT);
+        if let (Some(user), Some(headers)) = (data["user"].as_str(), msg.request_headers()) {
+            if !user.is_empty()
+                && user.len() <= 64
+                && user.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                headers.replace("X-Candy-User", user);
+            }
+        }
         if method == "POST" {
             if let Some(headers) = msg.request_headers() {
                 headers.replace("Origin", &self.origin);
