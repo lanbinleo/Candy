@@ -13,6 +13,7 @@ services:
       # 可选：给 Agent 用的静态 Token；留空则只启用密码登录
       CANDY_AGENT_TOKEN: ${CANDY_AGENT_TOKEN:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      CANDY_VAPID_SUBJECT: ${CANDY_VAPID_SUBJECT:-}
       TZ_APP: ${TZ_APP:-Asia/Shanghai}
       # 仅在内网用 http 调试时设 1，上公网/HTTPS 必须保持 0
       CANDY_INSECURE_COOKIE: ${CANDY_INSECURE_COOKIE:-0}

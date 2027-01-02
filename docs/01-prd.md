@@ -1,24 +1,24 @@
 # Candy · 产品与数据设计
 
 面向个人使用，提供**秒记**、**带子任务的任务树**和**带完成时间的糖果罐**。
-单用户，密码登录，手机和电脑同一套界面，强调色为粉色。
+单实例邀请制，每个账号有独立的数据和功能偏好。手机和电脑支持完整与简洁两种预设，详见[多用户、简洁首页与待办提醒](08-accounts-reminders.md)。
 
 ## 已定决策
 
 | 问题 | 决定 |
 |---|---|
 | 技术栈 | Svelte 静态 SPA + Node 24 + Hono + `node:sqlite`，Docker 单镜像部署 |
-| 鉴权 | 单用户密码、argon2id、会话 cookie、同源 CSRF 检查 |
+| 鉴权 | 用户名与密码、argon2id、会话 cookie、同源 CSRF 检查 |
 | 子任务 | 自引用 `parent_id`，层数不限，界面按缩进展示 |
 | 顶层完成 | 独立于子项：子项全勾完只提示「要不要把整个任务打勾」，不自动完成 |
 | 完成后去向 | 顶层任务完成后整块（含子项）直接进糖果罐（Archive），主列表不保留；底部弹出提示条，可点「撤销」 |
 | 离线写入 | 必做：本地先生效，写入待发送队列，恢复网络后自动重发；ID 由客户端生成，重发幂等 |
-| 冲突 | 单用户，按字段的 `updated_at` 取最新，不做合并 |
+| 冲突 | 同一账号内，按字段的 `updated_at` 取最新，不做合并 |
 | 多端更新 | 回到前台立即拉增量 + 每 30 秒轮询 `GET /api/sync?since=`；以后需要实时再升级 SSE |
 | 前端 | 手机与电脑两套布局（手机底栏 + 底部弹层，电脑侧栏 + 居中对话框） |
 | 强调色 | 粉色（浅泡泡粉 #ffb3d9，不用玫红） |
 | Todo 日期 | 截止日可选，设置日期后可再选时分。默认显示清单，可切换周历、双周历和月历。 |
-| 到期提示 | 打开清单时显示今天截止和已过期数量；任务行持续标出过期。不开启后台推送。 |
+| 到期提示 | 打开清单时显示今天截止和已过期数量；任务行持续标出过期。用户可按设备授权 Web Push。 |
 | 导入导出 | 一次性脚本导入 `TODO LIST.md`；可选定时导出只读 `TODO.md`；JSON 全量备份/恢复 |
 | 历史完成时间 | 从 `TODO LIST.md` 的 git 历史还原：某任务首次从「未勾选」变「已勾选」的那次提交时间即完成时间；确实还原不出的才记哨兵 1970（只计累计、不计日期） |
 | 糖果罐物理 | matter-js 刚体，糖果逐颗落入堆叠；全部静止后的摆位缓存到 localStorage，再次进入直接复用、不重跑模拟 |
@@ -33,9 +33,10 @@
 task     id(TEXT, 客户端 UUID) PK, parent_id?, pos(REAL), title,
          status(todo|doing|done|cancelled|delayed),
          tier?(1..4，仅顶层有意义), flag?(important|star), note?,
-         source?, source_ref? UNIQUE, due_date?(YYYY-MM-DD),
+         source?, source_ref? UNIQUE, due_date?(YYYY-MM-DD), due_time?(HH:mm),
+         planned_date?(YYYY-MM-DD), remind_at?(YYYY-MM-DDTHH:mm),
          created_at, updated_at, completed_at?, deleted_at?
-session  id_hash PK, created_at, expires_at, user_agent
+session  id_hash PK, account_id, created_at, expires_at, user_agent
 ```
 
 - `pos` 为浮点数，同级插入取前后两项的中间值；间隔过小时对该层整体重排。

@@ -1,6 +1,8 @@
 # Candy API（Agent 版）
 
-给自动化 Agent 读写待办的接口说明。浏览器界面使用同一套 API。
+给自动化 Agent 读写待办的接口说明。部署令牌固定归属原账号，只能访问清单、同步、统计、个人导入导出和已启用的日迹。不能调用管理中心、助理或通知订阅接口。
+
+浏览器和 Linux 客户端通过 `POST /api/auth/login` 提交用户名与密码，原账号可省略用户名。登录后调用 `GET /api/auth/me` 获取稳定的 `id`、`features`、`allowed` 和偏好。在后续业务请求中发送 `X-Candy-User`，值为当前本地队列所属的账号 ID。此字段用于拒绝身份不一致的请求，不能切换会话身份。新成员请求必须携带该字段，服务工作线程取推送事件除外。
 
 - **Base URL**：`https://candy.example.com/api`，使用你自己的部署域名
 - **鉴权**：`Authorization: Bearer <CANDY_AGENT_TOKEN>`
@@ -31,6 +33,8 @@
 | `completed_at` | string \| null | 完成时间 |
 | `due_date` | string \| null | 可选截止日期，`YYYY-MM-DD`；只代表最晚完成日 |
 | `due_time` | string \| null | 业务时区下的可选截止时分，24 小时制 `HH:mm` |
+| `planned_date` | string \| null | 安排日期，`YYYY-MM-DD`，不据此判断逾期 |
+| `remind_at` | string \| null | 一次性提醒，业务时区下的 `YYYY-MM-DDTHH:mm`，优先于默认提前量 |
 | `deleted_at` | string \| null | 软删除时间 |
 | `rev` | number | 单调递增的同步游标，只读 |
 
@@ -327,7 +331,7 @@ while True:
 | 工具 | 参数和返回内容 |
 |---|---|
 | `list_tasks`、`get_task` | 标题及备注搜索，支持按父项、状态、优先级、标记过滤，`offset` 翻页，每页最多 300 项。按 ID 返回任务、祖先路径和直接子项。 |
-| `create_task` | 可传任意现有 `parent_id` 和可选 `due_date`。新树示例为 `{"title":"出行","subtasks":[{"title":"证件","subtasks":["护照"]},"衣物"]}`。 |
+| `create_task` | 可传任意现有 `parent_id` 和可选 `due_date`、`due_time`、`planned_date` 与已开启的 `remind_at`。新树示例为 `{"title":"出行","subtasks":[{"title":"证件","subtasks":["护照"]},"衣物"]}`。 |
 | `update_task`、`delete_task` | ID 加待修改字段。父级传 null 可移到顶层，`due_date:null` 清除截止日。删除整个子树。审批检查目标版本。 |
 | `get_task_stats` | 糖果罐、连续天数、优先级及最近 30 天完成趋势。 |
 | `search_journal` | 支持 `query`、`match`（exact、contains、similar）、`from`、`to`、`person`、`location`、`category`、`task_id`、`reviewed`、`offset`、`limit`。返回总数、总分钟数、下一页偏移和条目。默认 20 条，最多 50 条。 |

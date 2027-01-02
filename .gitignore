@@ -20,6 +20,7 @@ credentials.json
 *.pfx
 *.sqlite*
 *.db
+*.pre-accounts-*
 *.db-wal
 *.db-shm
 *.db-journal
